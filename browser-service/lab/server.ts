@@ -73,8 +73,8 @@ render(); setInterval(render, 250);</script>`),
       const links = Array.from({ length: 60 }, (_, i) => '<li><a href="/nav2?i=' + i + '">Category ' + i + '</a></li>').join('');
       return page('Complex', '<header><nav aria-label="Main"><a href="/">Home</a> <a href="/nav2">Docs</a> <input type="search" placeholder="Search catalog" aria-label="Search catalog"></nav></header>'
         + '<aside><ul>' + links + '</ul></aside><main><h1>Catalog</h1><table><thead><tr><th>SKU</th><th>Name</th><th>Price</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody></table>'
-        + '<section aria-label="Billing"><h2>Billing</h2><label for="card-name">Name on card</label><input id="card-name"><button>Save</button></section>'
-        + '<section aria-label="Shipping"><h2>Shipping</h2><label for="ship-name">Recipient</label><input id="ship-name"><button>Save</button></section></main><footer>Lab footer</footer>');
+        + '<section aria-label="Billing"><h2>Billing</h2><label for="card-name">Name on card</label><input id="card-name"><button onclick="document.getElementById(\'st\').textContent=\'Billing saved\'">Save</button></section>'
+        + '<section aria-label="Shipping"><h2>Shipping</h2><label for="ship-name">Recipient</label><input id="ship-name"><button onclick="document.getElementById(\'st\').textContent=\'Shipping saved for \' + document.getElementById(\'ship-name\').value">Save</button></section><p id="st" role="status"></p></main><footer>Lab footer</footer>');
     },
     '/arabic': () => page('عربي', `<main dir="rtl"><h1>مرحبا</h1><button onclick="document.getElementById('o').textContent='تم الحفظ'">حفظ</button><p id="o"></p></main>`),
     '/editor/textarea': () => page('Textarea editor', `<main><h1>Solve</h1><label for="code">Code</label><textarea id="code" rows="10" cols="60"></textarea>${JUDGE}
@@ -147,5 +147,6 @@ require(['vs/editor/editor.main'], function () {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { server } = createLab();
-  server.listen(7099, '127.0.0.1', () => console.log('APEX lab on http://127.0.0.1:7099'));
+  const port = Number(process.env.LAB_PORT ?? 7099);
+  server.listen(port, '127.0.0.1', () => console.log(`APEX lab on http://127.0.0.1:${port}`));
 }

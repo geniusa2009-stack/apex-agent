@@ -12,7 +12,7 @@ import { ApiError } from './util.ts';
 
 export type Target = {
   ref?: string; role?: string; name?: string; label?: string; placeholder?: string; text?: string;
-  test_id?: string; css?: string; exact?: boolean; nth?: number; within?: string; row?: string;
+  test_id?: string; css?: string; exact?: boolean; nth?: number; within?: string; row?: string; visual?: boolean;
 };
 
 export type Resolved = { locator: Locator; strategy: string; matches: number; level: number; token?: string };

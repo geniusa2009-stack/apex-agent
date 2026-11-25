@@ -40,20 +40,23 @@ type BrowserAction struct {
 
 // Understanding is the typed output of the UNDERSTAND stage.
 type Understanding struct {
-	Intent      string          `json:"intent"`
-	SubType     string          `json:"sub_type,omitempty"` // explain|review|refactor|tests|performance|compare
-	Lang        string          `json:"lang"`               // ar|en (natural language)
-	Language    string          `json:"language,omitempty"` // programming language
-	Code        string          `json:"code,omitempty"`
-	Stdin       string          `json:"stdin,omitempty"`
-	URLs        []string        `json:"urls,omitempty"`
-	Query       string          `json:"query"`
-	Outcome     string          `json:"outcome"`
-	Constraints []string        `json:"constraints,omitempty"`
-	Actions     []BrowserAction `json:"actions,omitempty"`
-	ErrorText   string          `json:"error_text,omitempty"`
-	Confidence  float64         `json:"confidence"`
-	Method      string          `json:"method"` // deterministic|llm
+	Intent       string          `json:"intent"`
+	SubType      string          `json:"sub_type,omitempty"` // explain|review|refactor|tests|performance|compare
+	Lang         string          `json:"lang"`               // ar|en (natural language)
+	Language     string          `json:"language,omitempty"` // programming language
+	Code         string          `json:"code,omitempty"`
+	Stdin        string          `json:"stdin,omitempty"`
+	URLs         []string        `json:"urls,omitempty"`
+	Query        string          `json:"query"`
+	Outcome      string          `json:"outcome"`
+	Constraints  []string        `json:"constraints,omitempty"`
+	Actions      []BrowserAction `json:"actions,omitempty"`
+	Objective    string          `json:"objective,omitempty"`
+	Autonomous   bool            `json:"autonomous,omitempty"`
+	StartCurrent bool            `json:"start_current,omitempty"`
+	ErrorText    string          `json:"error_text,omitempty"`
+	Confidence   float64         `json:"confidence"`
+	Method       string          `json:"method"` // deterministic|llm
 }
 
 var (
@@ -265,12 +268,24 @@ func Understand(text string) *Understanding {
 	}
 	// Browsing: a URL plus a browsing verb (or a bare URL).
 	if len(u.URLs) > 0 && u.Code == "" {
-		if _, ok := containsAny(lp, browseWords); ok || len([]rune(strings.TrimSpace(urlRe.ReplaceAllString(prose, "")))) < 25 {
+		rest := strings.TrimSpace(urlRe.ReplaceAllString(prose, ""))
+		if _, ok := containsAny(lp, browseWords); ok || len([]rune(rest)) < 25 || objectiveWords(rest) >= 3 {
 			u.Intent, u.Confidence = IntentBrowse, 0.9
 			u.Actions = ParseBrowserActions(urlRe.ReplaceAllString(prose, " "))
 			u.Outcome = "open the page, perform requested visible interactions, and report what is on the page"
+			if len(u.Actions) == 0 && objectiveWords(rest) >= 2 {
+				u.Autonomous, u.Objective = true, rest
+				u.Outcome = "autonomously navigate the site until the objective is achieved, with evidence"
+			}
 			return u
 		}
+	}
+	// No URL but an explicit reference to the page already open in the browser (e.g. an attached session).
+	if u.Code == "" && currentPageRe.MatchString(prose) {
+		u.Intent, u.Confidence = IntentBrowse, 0.85
+		u.Autonomous, u.StartCurrent, u.Objective = true, true, strings.TrimSpace(prose)
+		u.Outcome = "continue on the current page until the objective is achieved, with evidence"
+		return u
 	}
 	for _, k := range keywordTable {
 		if _, ok := containsAny(lp, k.words); !ok {
@@ -323,6 +338,23 @@ func Understand(text string) *Understanding {
 		IntentMemory: "relevant stored solutions or knowledge", IntentGeneral: "a direct, accurate answer",
 	}[u.Intent]
 	return u
+}
+
+var currentPageRe = regexp.MustCompile(`(?i)\b(this|current|open|active) (page|tab|site|website)\b|on the page|في الصفحة دي|الصفحة الحالية|الصفحة المفتوحة|في الصفحة اللي|التاب ده|التبويب الحالي`)
+
+var objStop = map[string]bool{"open": true, "go": true, "to": true, "the": true, "and": true, "then": true, "visit": true, "navigate": true, "please": true, "page": true, "website": true, "site": true, "a": true, "on": true, "at": true,
+	"افتح": true, "روح": true, "على": true, "في": true, "ثم": true, "الموقع": true, "الصفحة": true}
+
+// objectiveWords counts meaningful words beyond navigation verbs (does the request describe a goal?).
+func objectiveWords(s string) int {
+	n := 0
+	for _, w := range strings.Fields(strings.ToLower(s)) {
+		w = strings.Trim(w, ".,;:!?\"'()")
+		if len([]rune(w)) > 2 && !objStop[w] {
+			n++
+		}
+	}
+	return n
 }
 
 var researchPrefix = regexp.MustCompile(`(?i)^(please\s+)?(search( the web)?( for)?|research|look up|find information (about|on)|ابحث( عن| في)?|بحث عن|معلومات عن)\s*`)

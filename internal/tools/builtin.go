@@ -43,6 +43,10 @@ func targetSchema() *Schema {
 		"css":         Str("scoped CSS selector (last resort)", 300),
 		"exact":       Bool("exact name match"),
 		"nth":         Num("explicit index when ambiguity is intended", 0, 1000),
+		"ref":         Str("element ref from the latest observation (e.g. e12)", 12),
+		"within":      Str("region/section/dialog name or heading that contains the element", 200),
+		"row":         Str("text of the table row / list item that contains the element", 200),
+		"visual":      Bool("locate by on-screen text (OCR) only"),
 	}}
 }
 
@@ -82,13 +86,30 @@ func RegisterBuiltins(r *Registry, d Deps) {
 			for k, v := range c.Args {
 				body[k] = v
 			}
+			if files, ok := c.Args["files"].([]any); ok {
+				var resolved []string
+				for _, f := range files {
+					p, err := d.Guard.Resolve(fmt.Sprint(f))
+					if err != nil {
+						return nil, fmt.Errorf("upload %v: %w", f, err)
+					}
+					resolved = append(resolved, p)
+				}
+				body["files"] = resolved
+			}
 			if c.IdempotencyKey != "" {
 				body["idempotency_key"] = c.IdempotencyKey
 			}
 			if c.Approved {
 				body["approved"] = true
 			}
-			return d.Browser.Do(ctx, path, body)
+			out, err := d.Browser.Do(ctx, path, body)
+			var be *browser.Error
+			if errors.As(err, &be) && be.Code == "approval_required" {
+				// The browser service recognised an irreversible control (e.g. a ref-targeted "Delete"): pause for approval.
+				return nil, &ErrApprovalRequired{Reason: be.Message}
+			}
+			return out, err
 		}
 	}
 	r.Register(&Tool{Name: "browser.navigate", Description: "Open a URL in the persistent browser and wait until the page is usable.",
@@ -97,21 +118,29 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		Output:  Obj(nil, map[string]*Schema{"url": Str("", 0), "title": Str("", 0), "status": Num("", 0, 999)}),
 		Timeout: 90 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/navigate")})
 	r.Register(&Tool{Name: "browser.observe", Description: "Observe the visible page: URL, title, visible text, accessible controls, forms, errors, loading/success indicators, editors.",
-		Input:   Obj(nil, map[string]*Schema{"session": Str("", 64), "mode": Enum("full or incremental (diff since last)", "full", "incremental"), "max_text": Num("", 0, 200000)}),
+		Input: Obj(nil, map[string]*Schema{"session": Str("", 64), "mode": Enum("full, incremental (diff since last) or compact (bounded, relevance-ranked text with refs)", "full", "incremental", "compact"),
+			"max_text": Num("", 0, 200000), "max_controls": Num("", 1, 600), "focus": Str("objective terms used to rank controls", 500), "include_aria": Bool("")}),
 		Timeout: 30 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: browserCall("/v1/observe")})
 	r.Register(&Tool{Name: "browser.act", Description: "Interact with a visible control (click, fill, type, press, select, check, hover, scroll) and verify the expected outcome.",
 		Input: Obj([]string{"action"}, map[string]*Schema{
-			"action":     Enum("action", "click", "fill", "type", "press", "select", "check", "uncheck", "hover", "scroll", "focus"),
-			"target":     targetSchema(),
-			"value":      Str("text to fill/type, option to select, or key to press", 20000),
-			"session":    Str("", 64),
-			"expect":     {Type: "object", Additional: true, Description: "postcondition: url_contains, text_visible, element_visible, element_hidden, navigation"},
-			"timeout_ms": Num("", 100, 120000),
+			"action":          Enum("action", "click", "dblclick", "fill", "type", "press", "select", "check", "uncheck", "hover", "scroll", "focus", "upload", "select_text", "read_text"),
+			"files":           Arr("absolute paths to upload (must be inside the workspace)", Str("", 4096)),
+			"allow_download":  Bool("save a download triggered by this action (requires approval)"),
+			"follow_new_tab":  Bool("switch to a tab opened by this action (default true)"),
+			"visual_fallback": Bool("allow OCR-based clicking when no DOM element matches (default true)"),
+			"target":          targetSchema(),
+			"value":           Str("text to fill/type, option to select, or key to press", 20000),
+			"session":         Str("", 64),
+			"expect":          {Type: "object", Additional: true, Description: "postcondition: url_contains, text_visible, element_visible, element_hidden, navigation"},
+			"timeout_ms":      Num("", 100, 120000),
 		}),
 		Timeout: 90 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/act"),
 		NeedsApproval: func(args map[string]any) (bool, string) {
 			label := targetLabel(args)
 			act := strArg(args, "action")
+			if dl, _ := args["allow_download"].(bool); dl {
+				return true, "saving a downloaded file"
+			}
 			if (act == "click" || act == "press") && security.IsIrreversible(label) {
 				return true, fmt.Sprintf("clicking %q looks irreversible", label)
 			}
@@ -124,6 +153,19 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("operation", "detect", "set", "read"), "code": Str("code to enter", 200000),
 			"session": Str("", 64), "target": targetSchema()}),
 		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/editor")})
+	r.Register(&Tool{Name: "browser.history", Description: "Go back, forward or reload in the active tab.",
+		Input:   Obj([]string{"op"}, map[string]*Schema{"op": Enum("history op", "back", "forward", "reload"), "session": Str("", 64)}),
+		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/history")})
+	r.Register(&Tool{Name: "browser.tabs", Description: "List, open, switch or close tabs.",
+		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("tab op", "list", "open", "switch", "close"), "url": Str("", 2048), "index": Num("", 0, 100),
+			"url_contains": Str("", 500), "session": Str("", 64)}),
+		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/tabs")})
+	r.Register(&Tool{Name: "browser.extract", Description: "Targeted extraction: a region/section by name or heading, a table by index, or text around a phrase.",
+		Input:   Obj(nil, map[string]*Schema{"within": Str("", 200), "table": Num("", 0, 50), "contains": Str("", 300), "max_text": Num("", 100, 60000), "session": Str("", 64)}),
+		Timeout: 30 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: browserCall("/v1/extract")})
+	r.Register(&Tool{Name: "browser.visual", Description: "Visual grounding with OCR of the viewport (only when DOM/accessibility data is insufficient).",
+		Input:   Obj([]string{"op"}, map[string]*Schema{"op": Enum("visual op", "ocr", "find_text"), "text": Str("", 300), "session": Str("", 64)}),
+		Timeout: 60 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: browserCall("/v1/visual")})
 	r.Register(&Tool{Name: "browser.screenshot", Description: "Capture a screenshot as evidence (only when DOM evidence is insufficient or requested).",
 		Input:   Obj(nil, map[string]*Schema{"session": Str("", 64), "full_page": Bool("")}),
 		Timeout: 30 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: browserCall("/v1/screenshot")})

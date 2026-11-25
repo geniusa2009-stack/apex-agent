@@ -39,11 +39,12 @@ type env struct {
 }
 
 type envOpts struct {
-	providers []providers.Provider
-	searcher  research.Searcher
-	dbPath    string
-	token     string
-	noStart   bool
+	providers  []providers.Provider
+	searcher   research.Searcher
+	dbPath     string
+	token      string
+	noStart    bool
+	browserURL string
 }
 
 func newEnv(t *testing.T, o envOpts) *env {
@@ -63,6 +64,9 @@ func newEnv(t *testing.T, o envOpts) *env {
 	fb := newFakeBrowser()
 	t.Cleanup(fb.srv.Close)
 	cfg.BrowserURL = fb.srv.URL
+	if o.browserURL != "" {
+		cfg.BrowserURL = o.browserURL
+	}
 	ps := o.providers
 	if ps == nil {
 		ps = []providers.Provider{}

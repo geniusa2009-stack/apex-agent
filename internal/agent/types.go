@@ -107,6 +107,7 @@ const (
 	DecideSkip     = "skip"
 	DecideFail     = "fail"
 	DecideApproval = "await_approval"
+	DecideExtend   = "extend" // insert steps that continue the plan (not a failure repair)
 )
 
 // ReflectOutput decides what happens next.

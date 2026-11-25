@@ -111,11 +111,12 @@ export async function observe(rt: BrowserRuntime, body: { session?: string; mode
       const v = await probeVersion(s.page);
       if (v.url === prev.url && v.version === prev.version && v.nav === prev.nav) {
         rt.metrics.observe('observe.unchanged', ms(t0));
-        if (body.mode === 'compact') return { mode: 'compact', changed: false, text: compact(prev, 80, 2500, body.focus), page: summary(prev), tab: s.active, duration_ms: ms(t0) };
+        if (body.mode === 'compact') return { mode: 'compact', changed: false, text: compact(prev, body.max_controls ?? 80, 2500, body.focus), page: summary(prev), tab: s.active, duration_ms: ms(t0) };
         return { mode: 'incremental', changed: false, page: summary(prev), duration_ms: ms(t0) };
       }
     }
-    const state = await snapshot(s.page, { maxText: max, maxControls: Math.min(body.max_controls ?? 250, 600) });
+    // Compact mode collects everything and ranks afterwards; max_controls limits what is displayed.
+    const state = await snapshot(s.page, { maxText: max, maxControls: body.mode === 'compact' ? 600 : Math.min(body.max_controls ?? 250, 600) });
     s.refs = new Map(state.controls.map((c) => [c.ref, c]));
     let aria: string | undefined;
     if (body.include_aria) aria = (await s.page.locator('body').ariaSnapshot({ timeout: config.timeouts.observe })).slice(0, 30000);
@@ -124,7 +125,7 @@ export async function observe(rt: BrowserRuntime, body: { session?: string; mode
     const tabList = s.pages.length > 1 ? await rt.tabs(s) : undefined;
     if (body.mode === 'compact') {
       rt.metrics.observe('observe.compact', d);
-      return { mode: 'compact', changed: true, diff: prev && prev.url === state.url ? diffStates(prev, state) : undefined, text: compact(state, 80, 2500, body.focus), page: summary(state), tabs: tabList, tab: s.active, duration_ms: d };
+      return { mode: 'compact', changed: true, diff: prev && prev.url === state.url ? diffStates(prev, state) : undefined, text: compact(state, body.max_controls ?? 80, 2500, body.focus), page: summary(state), tabs: tabList, tab: s.active, duration_ms: d };
     }
     if (body.mode === 'incremental' && prev) {
       rt.metrics.observe('observe.incremental', d);
@@ -316,6 +317,7 @@ async function doAct(rt: BrowserRuntime, s: Session, req: ActRequest) {
     if (!req.target) throw new ApiError(422, 'invalid_request', `action ${req.action} needs a target`);
     const tr = now();
     try {
+      if (req.target.visual) throw new ApiError(404, 'not_found', 'visual target requested');
       resolved = await waitResolve(s, req.target, Math.min(req.timeout_ms ?? config.timeouts.resolve, config.timeouts.resolve));
     } catch (err) {
       // Level 4: visual fallback for clicks when the DOM has no matching control (canvas, image-only buttons).

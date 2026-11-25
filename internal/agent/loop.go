@@ -195,9 +195,14 @@ func (a *Agent) runTask(id string) {
 			case <-time.After(a.opts.RetryBackoff * time.Duration(st.Attempts)):
 			}
 			continue
-		case DecideRepair:
-			st.Status = memory.StepFailed
-			cp.Repairs++
+		case DecideRepair, DecideExtend:
+			if ref.Decision == DecideRepair {
+				st.Status = memory.StepFailed
+				cp.Repairs++
+			} else {
+				st.Status = memory.StepSucceeded
+				cp.Outputs[step.Ref] = act.Output
+			}
 			rest := append([]planner.PlanStep{}, cp.Plan.Steps[i+1:]...)
 			cp.Plan.Steps = append(append(cp.Plan.Steps[:i+1], ref.NewSteps...), rest...)
 			// States for inserted steps are appended at the right indexes.
@@ -512,6 +517,11 @@ func (a *Agent) stageVerify(step planner.PlanStep, act ActOutput) VerifyOutput {
 		v.Passed = url != "" && (status == 0 || status < 400)
 		v.Evidence = map[string]any{"url": url, "status": status, "title": out["title"]}
 		v.Reason = fmt.Sprintf("loaded %s (HTTP %v)", url, status)
+	case "autopilot":
+		ok, _ := out["verified"].(bool)
+		v.Passed = ok
+		v.Evidence = map[string]any{"status": out["status"], "steps": lenOf(out["steps"]), "evidence": lenOf(out["evidence"]), "llm_calls": out["llm_calls"]}
+		v.Reason = fmt.Sprintf("autopilot %v: %v", out["status"], out["reason"])
 	case "expect":
 		ver, has := out["verified"].(bool)
 		v.Passed = !has || ver
@@ -524,6 +534,11 @@ func (a *Agent) stageVerify(step planner.PlanStep, act ActOutput) VerifyOutput {
 		v.Passed = true
 	}
 	return v
+}
+
+func lenOf(v any) int {
+	a, _ := v.([]any)
+	return len(a)
 }
 
 func isTransient(err error) bool {
@@ -556,6 +571,8 @@ func (a *Agent) stageReflect(ctx context.Context, t *memory.Task, cp *Checkpoint
 		cp.Failed[sel.Fingerprint]++
 		if act.Err != nil && isTransient(act.Err) && st.Attempts <= a.opts.MaxRetries && sel.Blocked == "" {
 			r = ReflectOutput{Decision: DecideRetry, Summary: fmt.Sprintf("transient failure (%s); retry %d/%d", truncate(act.Error, 120), st.Attempts, a.opts.MaxRetries)}
+		} else if steps := extendForApproval(step, act); steps != nil {
+			r = ReflectOutput{Decision: DecideExtend, Summary: "irreversible next step proposed by the browser agent; asking for approval, then resuming", NewSteps: steps}
 		} else if steps, why := a.repairFor(cp, step, act, ver); steps != nil {
 			r = ReflectOutput{Decision: DecideRepair, Summary: "changing strategy: " + why, NewSteps: steps}
 		} else if step.Optional {
@@ -573,6 +590,29 @@ func (a *Agent) stageReflect(ctx context.Context, t *memory.Task, cp *Checkpoint
 	a.observe(ctx, t.ID, st.StepID, "verify", "evidence", fmt.Sprintf("%s: %s", map[bool]string{true: "PASS", false: "FAIL"}[ver.Passed], ver.Reason), ver)
 	a.observe(ctx, t.ID, st.StepID, "reflect", kind, r.Summary, map[string]any{"decision": r.Decision})
 	return r
+}
+
+// extendForApproval turns an autopilot "needs_approval" result into an approval-gated action plus a resumed autopilot.
+func extendForApproval(step planner.PlanStep, act ActOutput) []planner.PlanStep {
+	if step.Tool != "browser.autopilot" || act.Err != nil || act.Output["status"] != "needs_approval" {
+		return nil
+	}
+	pending, _ := act.Output["pending"].(map[string]any)
+	if pending == nil {
+		return nil
+	}
+	actArgs := map[string]any{"action": pending["action"], "target": pending["target"]}
+	resume := copyArgs(step.Args)
+	delete(resume, "start_url")
+	r, _ := act.Output["resume"].(map[string]any)
+	r = copyArgs(r)
+	r["pending"] = pending
+	resume["resume"] = r
+	return []planner.PlanStep{
+		{Ref: "approved_act", Tool: "browser.act", Args: actArgs, Purpose: fmt.Sprintf("irreversible step (needs approval): %v", pending["reason"]), Verify: planner.Verify{Kind: "expect"}},
+		{Ref: "auto", Tool: "browser.autopilot", Args: resume, From: map[string]string{"approved_result": "approved_act"},
+			Purpose: "resume the browsing objective after the approved step", Verify: planner.Verify{Kind: "autopilot"}},
+	}
 }
 
 // repairFor proposes a different strategy for a failed step, or nil.

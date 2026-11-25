@@ -112,6 +112,24 @@ func Build(u *Understanding) *Plan {
 		add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "research"}, Purpose: "deliver cited answer", Verify: Verify{Kind: "answer"}})
 
 	case IntentBrowse:
+		if u.Autonomous {
+			p.Strategy = "autonomous-browse"
+			start := first(u.URLs)
+			where := start
+			if u.StartCurrent {
+				where = "the current page"
+			}
+			p.Summary = fmt.Sprintf("Autonomously browse from %s: observe → decide (deterministic first, model only when ambiguous) → act → verify each transition, until the objective is met; then answer from collected evidence.", where)
+			args := map[string]any{"objective": u.Objective}
+			if start != "" && !u.StartCurrent {
+				args["start_url"] = start
+			}
+			add(PlanStep{Ref: "auto", Tool: "browser.autopilot", Args: args, Purpose: "achieve the browsing objective", Verify: Verify{Kind: "autopilot"}})
+			add(PlanStep{Ref: "gen", Tool: "llm.answer", Args: map[string]any{"mode": "browse", "request": u.Objective}, From: map[string]string{"evidence": "auto.evidence"},
+				Purpose: "answer from collected page evidence", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "text"}}, Optional: true})
+			add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "browse_auto"}, Purpose: "report trajectory, evidence and answer", Verify: Verify{Kind: "answer"}})
+			break
+		}
 		p.Strategy = "navigate-observe-act-verify"
 		p.Summary = fmt.Sprintf("Open %s, observe visible state, perform %d requested interaction(s) with verification, then report.", first(u.URLs), len(u.Actions))
 		add(PlanStep{Ref: "nav", Tool: "browser.navigate", Args: map[string]any{"url": first(u.URLs)}, Purpose: "open page", Verify: Verify{Kind: "page_loaded"}})

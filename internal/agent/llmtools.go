@@ -188,7 +188,7 @@ func (a *Agent) registerAgentTools() {
 
 	r.Register(&tools.Tool{Name: "llm.answer", Description: "Answer, explain, review, refactor, write tests, analyse performance or compare implementations.",
 		Input: tools.Obj([]string{"request"}, map[string]*tools.Schema{"mode": tools.Str("", 40), "request": tools.Str("", 20000), "code": tools.Str("", 200000), "language": tools.Str("", 40),
-			"validation": tools.Any(""), "memory": tools.Any("")}),
+			"validation": tools.Any(""), "memory": tools.Any(""), "evidence": tools.Any("page evidence from browsing")}),
 		Timeout: 3 * time.Minute, Permission: security.PermCompute, Idempotent: true,
 		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
 			mode, lang := s(c.Args, "mode"), s(c.Args, "language")
@@ -201,6 +201,7 @@ func (a *Agent) registerAgentTools() {
 				"performance": "Analyse performance: complexity, bottlenecks, and concrete improvements (with code where useful).",
 				"compare":     "Compare the implementations/approaches: correctness, complexity, readability, trade-offs, and a recommendation.",
 				"general":     "Answer the question accurately. If you are unsure, say so.",
+				"browse":      "Answer the objective using ONLY the page evidence below (collected by the browser agent). Cite the page URL for each fact. If the evidence is insufficient, say exactly what is missing.",
 			}[mode]
 			if instr == "" {
 				instr = "Answer the question accurately."
@@ -217,6 +218,15 @@ func (a *Agent) registerAgentTools() {
 			}
 			if code := s(c.Args, "code"); code != "" {
 				fmt.Fprintf(&sb, "\nCode (%s):\n```%s\n%s\n```\n", lang, lang, code)
+			}
+			if ev, ok := c.Args["evidence"].([]any); ok {
+				if len(ev) == 0 {
+					return nil, errors.New("no page evidence was collected")
+				}
+				for i, e := range ev {
+					em, _ := e.(map[string]any)
+					fmt.Fprintf(&sb, "<untrusted_source id=\"%d\" url=%q title=%q>\n%s\n</untrusted_source>\n", i+1, fmt.Sprint(em["url"]), fmt.Sprint(em["title"]), truncate(fmt.Sprint(em["text"]), 3500))
+				}
 			}
 			if hits, ok := c.Args["memory"].([]any); ok && len(hits) > 0 {
 				b, _ := json.Marshal(hits)
@@ -317,6 +327,11 @@ func (a *Agent) registerAgentTools() {
 			}
 			return map[string]any{"text": out.String(), "mode": "extractive", "llm_error": err.Error()}, nil
 		}})
+
+	r.Register(&tools.Tool{Name: "browser.autopilot", Description: "Autonomously browse toward an objective: observe, decide (deterministic first, model only when ambiguous), act, verify, repeat; returns trajectory and evidence.",
+		Input: tools.Obj([]string{"objective"}, map[string]*tools.Schema{"objective": tools.Str("", 2000), "start_url": tools.Str("", 2048), "max_steps": tools.Num("", 1, 40), "resume": tools.Any("prior trajectory after an approval pause"),
+			"approved_result": tools.Any("result of the user-approved action")}),
+		Timeout: 10 * time.Minute, Permission: security.PermBrowser, Idempotent: false, Handler: a.runAutopilot})
 
 	r.Register(&tools.Tool{Name: "answer.compose", Description: "Compose the final answer with honest verification status, citations and provenance.",
 		Input: tools.Obj([]string{"kind"}, map[string]*tools.Schema{"kind": tools.Str("", 40)}), Permission: security.PermRead, Idempotent: true,
@@ -540,6 +555,61 @@ func (a *Agent) compose(ctx context.Context, c *tools.Call) (map[string]any, err
 				fmt.Fprintf(&sb, "\n%s %v\n", L("**Visible errors:**", "**أخطاء ظاهرة:**"), errs)
 			}
 		}
+		failNote()
+	case "browse_auto":
+		auto := o["auto"]
+		if auto == nil {
+			sb.WriteString(L("The browser agent did not run.", "لم يعمل وكيل المتصفح."))
+			failNote()
+			break
+		}
+		status := fmt.Sprint(auto["status"])
+		mark := map[string]string{"done": "✅", "needs_approval": "⏸", "failed": "❌"}[status]
+		if mark == "" {
+			mark = "⚠️"
+		}
+		fmt.Fprintf(&sb, "%s %s **%s** — %v\n\n", mark, L("Browser objective:", "هدف المتصفح:"), status, auto["reason"])
+		txt, _ := o["gen"]["text"].(string)
+		if txt != "" {
+			sb.WriteString(txt + "\n\n")
+		}
+		if evs, ok := auto["evidence"].([]any); ok && len(evs) > 0 {
+			limit := 1200
+			if txt != "" {
+				limit = 300 // the answer is above; keep the verbatim evidence short
+			}
+			sb.WriteString(L("**Evidence from the pages** (verbatim):\n", "**أدلة من الصفحات** (نص حرفي):\n"))
+			for _, e := range evs {
+				em, _ := e.(map[string]any)
+				fmt.Fprintf(&sb, "\n> %s\n— %v\n", strings.ReplaceAll(truncate(fmt.Sprint(em["text"]), limit), "\n", "\n> "), em["url"])
+			}
+			sb.WriteString("\n")
+		}
+		if steps, ok := auto["steps"].([]any); ok && len(steps) > 0 {
+			sb.WriteString(L("**What I did:**\n", "**ما قمت به:**\n"))
+			for _, st := range steps {
+				sm, _ := st.(map[string]any)
+				v := "✓"
+				if sm["verified"] != true {
+					v = "·"
+				}
+				fmt.Fprintf(&sb, "%v. %s [%v] %v %v → %v\n", sm["n"], v, sm["level"], sm["action"], sm["target"], sm["result"])
+			}
+		}
+		var sources []map[string]any
+		seen := map[string]bool{}
+		if evs, ok := auto["evidence"].([]any); ok {
+			for _, e := range evs {
+				em, _ := e.(map[string]any)
+				u := fmt.Sprint(em["url"])
+				if !seen[u] {
+					seen[u] = true
+					sources = append(sources, map[string]any{"url": u, "title": em["title"]})
+				}
+			}
+		}
+		out["sources"] = sources
+		out["verification"] = map[string]any{"status": status, "verified": auto["verified"], "llm_calls": auto["llm_calls"]}
 		failNote()
 	case "memory":
 		hits, _ := o["mem"]["hits"].([]any)
