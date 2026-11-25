@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -23,7 +26,33 @@ import (
 var ErrNotFound = errors.New("not found")
 
 // Store wraps the SQLite database.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db      *sql.DB
+	path    string
+	lastErr atomic.Value
+}
+
+// SetLastError records the most recent persistence failure (reported by /health).
+func (s *Store) SetLastError(err error) {
+	if err != nil {
+		s.lastErr.Store(err.Error() + " @ " + now())
+	}
+}
+
+// LastError returns the most recent persistence failure, if any.
+func (s *Store) LastError() string {
+	v, _ := s.lastErr.Load().(string)
+	return v
+}
+
+// DiskFreeMB returns free space on the database volume.
+func (s *Store) DiskFreeMB() int64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(filepath.Dir(s.path), &st); err != nil {
+		return -1
+	}
+	return int64(st.Bavail) * int64(st.Bsize) / (1 << 20)
+}
 
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
@@ -36,7 +65,7 @@ func Open(path string) (*Store, error) {
 	}
 	// A single connection serialises writes and avoids SQLITE_BUSY in this local, low-QPS service.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: db, path: path}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -272,7 +301,7 @@ func orJSON(b json.RawMessage) string {
 func (s *Store) UpsertStep(ctx context.Context, st *Step) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO task_steps(id, task_id, seq, tool, args, purpose, status, attempts, idempotency_key, output, verification, error, started_at, finished_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET tool=excluded.tool, args=excluded.args, purpose=excluded.purpose, status=excluded.status, attempts=excluded.attempts,
+		ON CONFLICT(id) DO UPDATE SET seq=excluded.seq, tool=excluded.tool, args=excluded.args, purpose=excluded.purpose, status=excluded.status, attempts=excluded.attempts,
 		output=excluded.output, verification=excluded.verification, error=excluded.error, started_at=excluded.started_at, finished_at=excluded.finished_at`,
 		st.ID, st.TaskID, st.Seq, st.Tool, orJSON(st.Args), st.Purpose, st.Status, st.Attempts, st.IdempotencyKey,
 		orJSON(st.Output), orJSON(st.Verification), st.Error, st.StartedAt, st.FinishedAt)

@@ -123,7 +123,8 @@ func (a *Agent) registerAgentTools() {
 			fmt.Fprintf(&sb, "Write a complete, runnable %s program for the request below.\n", lang)
 			sb.WriteString("Requirements:\n- Standard library only; no network access; do not read stdin unless the request says so.\n")
 			sb.WriteString("- Include a small self-test in the program's entry point (assertions or checks) that exercises the solution and prints the results, so running the program verifies it. The program must exit with status 0 when the tests pass.\n")
-			fmt.Fprintf(&sb, "- Respond with exactly ONE fenced code block (```%s) containing the whole program, followed by a short explanation in %s.\n", lang, langName(ulang))
+			sb.WriteString("- First write one line `Requirement: <precise restatement of the request in English>` so the intent is unambiguous (the request may be in Arabic).\n")
+			fmt.Fprintf(&sb, "- Then exactly ONE fenced code block (```%s) containing the whole program, followed by a short explanation in %s.\n", lang, langName(ulang))
 			if c.Args["strict_format"] == true {
 				sb.WriteString("- IMPORTANT: your previous reply had no fenced code block. Start your reply with ``` immediately.\n")
 			}
@@ -153,6 +154,7 @@ func (a *Agent) registerAgentTools() {
 			fmt.Fprintf(&sb, "The following %s code fails. Find the root cause and return the FULL corrected program.\n", lang)
 			fmt.Fprintf(&sb, "Respond with exactly ONE fenced code block (```%s) with the complete fixed program, then explain in %s: (1) root cause, (2) what you changed.\n", lang, langName(ulang))
 			sb.WriteString("Keep or add a self-test in the entry point so that running the program verifies the fix and exits 0 on success.\n")
+			sb.WriteString("Check the self-test's expected values carefully: a failing assertion can mean the EXPECTED value is wrong rather than the code (compute expected values step by step).\n")
 			if c.Args["strict_format"] == true {
 				sb.WriteString("IMPORTANT: start your reply with ``` immediately.\n")
 			}

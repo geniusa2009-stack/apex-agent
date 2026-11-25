@@ -1,0 +1,105 @@
+# APEX REST API v1
+
+Base URL: `http://127.0.0.1:7070/api/v1`. The machine-readable spec is served at `GET /api/v1/openapi.json` (OpenAPI 3.1).
+
+**Conventions**
+- Request bodies are JSON (`Content-Type: application/json` is required for non-GET requests with a body; other types get `415`). Unknown fields are rejected (`400`).
+- Auth: if `APEX_API_TOKEN` is set, send `Authorization: Bearer <token>` (WebSocket: `?token=`).
+- CORS: only origins in `APEX_ALLOWED_ORIGINS`; other browser origins get `403`.
+- Every error uses one envelope:
+  ```json
+  {"error": {"code": "validation_failed", "message": "message (or goal) is required"}}
+  ```
+  Codes: `invalid_request` (400), `unauthorized` (401), `forbidden_origin` (403), `not_found` (404), `invalid_transition` (409), `unsupported_media_type` (415), `validation_failed` / `unverified` (422), `db_error` / `internal` (500).
+
+## Tasks
+
+### `POST /chat`
+Submit a message and wait for the result (up to `timeout_s`, default `APEX_CHAT_WAIT`).
+```json
+{"message": "اكتب دالة بايثون تتحقق من أن الرقم أولي", "lang": "auto", "timeout_s": 120, "wait": true}
+```
+- `200`: the task finished (or paused for approval). Body = task with `steps` and `observations`.
+- `202`: still running; poll `GET /tasks/{id}`.
+- `wait: false` returns `202` immediately.
+
+### `POST /tasks`
+Asynchronous variant: `{"goal": "...", "lang": "en"}` → `201` with the task.
+
+### `GET /tasks?state=running,paused&limit=50`
+Newest first. Unknown states → `422`.
+
+### `GET /tasks/{id}`
+Returns the task plus `steps[]` (tool, purpose, status, attempts, verification, error) and `observations[]` (stage, kind, summary).
+
+Task fields:
+- `state`: `queued|running|paused|resuming|completed|failed|cancelled`
+- `state_reason`
+- `result`: markdown answer
+- `result_meta`: `tested`, `verification`, `sources`, `llm` (provider/model/latency per step), `repairs`, `failures`, `duration_ms`
+- `checkpoint`: full resumable state
+
+### Control
+| Endpoint | Effect | Errors |
+|---|---|---|
+| `POST /tasks/{id}/pause` | Pause at the next safe step boundary (in-flight actions finish) | 409 if terminal/already paused |
+| `POST /tasks/{id}/resume` | Resume a paused task from its checkpoint | 409 if not paused |
+| `POST /tasks/{id}/cancel` | Cancel (interrupts in-flight work) | 409 if terminal |
+| `POST /tasks/{id}/approve` | Approve the step awaiting approval and resume | 409 if nothing awaits approval |
+| `POST /tasks/{id}/reject` | Reject it: the step is skipped and the task reports it | 409 |
+| `POST /stop` | **Global emergency stop**: interrupt + pause running tasks, block new ones, stop browser actions | — |
+| `POST /start` | Release the global stop and re-queue waiting tasks | — |
+
+## Status
+- `GET /health`: `status` (`ok`/`degraded`), `database` (`ok`, `disk_free_mb`, `last_write_error`), `browser`, `browser_ok`, `providers_available`, `global_stop`, `running_tasks`, `memory` counts, `sandbox` (mode + installed runtimes).
+- `GET /providers`: per provider `configured`, `available`, `model`, circuit state/reason, latency EWMA, success/failure counts, last error class, `capabilities`; plus recent `history`. Never includes keys.
+- `GET /metrics`: `core` (stages, tools, providers, API, tasks) and `browser` (navigate, observe, resolve, actions, wait, verify, editor, recovery). Each has `count`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `sufficient_samples` (≥ 20).
+- `GET /tools`: registry with `input_schema`, `permission`, `timeout`, `idempotent`.
+- `GET /browser`: browser service status (current URL/title/action/locator strategy/wait condition, recoveries).
+- `GET /tool-executions?task_id=&limit=`: audit of tool calls (inputs redacted for credential-like keys).
+- `GET /audit?limit=`: user/agent/system actions.
+
+## Memory
+| Endpoint | Notes |
+|---|---|
+| `GET /memory/search?q=&limit=` | FTS over solutions and research knowledge (Arabic supported). Hits include `solution` with `match_type`. |
+| `GET /memory/solutions?limit=` | Recent solutions with `verified`, `reusable`, `evidence`, `context`, `provider`, `model`, `confidence`. |
+| `GET /memory/solutions/{id}` | One solution with `sources`. |
+| `PATCH /memory/solutions/{id}` | `{"notes": "...", "invalidated": true, "reusable": false}`. Marking an **unverified** solution reusable → `422 unverified`. |
+| `DELETE /memory/solutions/{id}` | Permanent. |
+| `GET/DELETE /memory/knowledge/{id}` | Research summaries with sources and retrieval timestamps. |
+| `GET/PUT /memory/learning` | Self-reported learning progress `{topic, level: unknown|beginner|intermediate|advanced, notes}`, kept separate from task automation results. |
+
+## WebSocket `GET /events`
+Streams JSON events; the last 200 are replayed on connect:
+
+```json
+{"type": "step.updated", "task_id": "t_…", "data": {"seq": 2, "tool": "code.run", "status": "succeeded"}, "at": "…"}
+```
+
+| Type | Meaning |
+|---|---|
+| `task.created` | A task was submitted |
+| `task.state` | State change, with `state`, `reason`, and `result` when final |
+| `task.progress` | Cursor/total/summary and browser snapshot |
+| `task.approval_required` | A step needs approval: `step`, `tool`, `reason`, `args` |
+| `step.updated` | A plan step changed status |
+| `observation` | A stage/kind/summary record was stored |
+| `tool.started`, `tool.finished` | Tool call boundaries (`ok`, `duration_ms`, `error`) |
+| `memory.stored` | A solution or knowledge document was saved |
+| `global.stop`, `global.start` | Emergency stop engaged/released |
+
+## Browser service API (internal, `127.0.0.1:7071`)
+Used by `apexd`. Requests carrying a browser `Origin` header are rejected.
+
+| Endpoint | Body |
+|---|---|
+| `POST /v1/navigate` | `{url, session?, wait_until?: commit\|domcontentloaded\|load\|networkidle, timeout_ms?, force?}` |
+| `POST /v1/observe` | `{session?, mode?: full\|incremental, max_text?, include_aria?}` |
+| `POST /v1/act` | `{action, target?: {role,name,label,placeholder,text,test_id,css,exact,nth}, value?, expect?: {url_contains,text_visible,element_visible,element_hidden}, approved?, idempotency_key?, timeout_ms?}` |
+| `POST /v1/editor` | `{op: detect\|read\|set\|submit, code?, editor?: {type,index}, submit_target?, result_expect?}` |
+| `POST /v1/screenshot` | `{full_page?}` → `{path}` |
+| `POST /v1/control` | `{op: pause\|resume\|stop\|recover}` |
+| `GET /v1/health`, `GET /v1/metrics` | — |
+
+Error codes: `not_found` 404, `ambiguous` 409 (with `details.candidates`), `approval_required` 409, `credentials_refused` 403, `stale_element` 409, `timeout` 504, `browser_disconnected` / `page_crashed` 503, `stopped` 423, `invalid_url` 422.

@@ -17,11 +17,20 @@ import (
 	"github.com/apex-agent/apex/internal/tools"
 )
 
+// save persists the checkpoint with bounded retries (transient SQLite errors such as a momentarily full disk).
+// If it still fails, the task stays at its last durable checkpoint and is resumed from there on restart.
 func (a *Agent) save(ctx context.Context, t *memory.Task, cp *Checkpoint) {
 	t.Checkpoint, _ = json.Marshal(cp)
-	if err := a.store.UpdateTask(context.WithoutCancel(ctx), t); err != nil {
-		a.log.Error("checkpoint save failed", "task", t.ID, "err", err)
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		if err = a.store.UpdateTask(context.WithoutCancel(ctx), t); err == nil {
+			return
+		}
+		a.metrics.Observe("db.write_retry", 0, false, nil)
+		time.Sleep(time.Duration(100*(1<<attempt)) * time.Millisecond)
 	}
+	a.store.SetLastError(err)
+	a.log.Error("checkpoint save failed after retries; task will resume from its last durable checkpoint", "task", t.ID, "err", err)
 }
 
 func (a *Agent) saveStep(ctx context.Context, t *memory.Task, cp *Checkpoint, i int) {

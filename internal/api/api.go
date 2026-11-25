@@ -404,12 +404,13 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	dbOK := s.Store.DB().PingContext(ctx) == nil
 	bh, berr := s.Browser.Health(ctx)
 	status := "ok"
-	if !dbOK {
+	free := s.Store.DiskFreeMB()
+	if !dbOK || (free >= 0 && free < 512) {
 		status = "degraded"
 	}
 	out := map[string]any{
 		"status": status, "version": Version, "uptime_s": int(time.Since(s.Started).Seconds()), "go": runtime.Version(),
-		"database": map[string]any{"ok": dbOK}, "browser": bh, "browser_ok": berr == nil && bh["connected"] == true,
+		"database": map[string]any{"ok": dbOK, "disk_free_mb": free, "last_write_error": s.Store.LastError()}, "browser": bh, "browser_ok": berr == nil && bh["connected"] == true,
 		"providers_available": s.Router.AnyAvailable(), "global_stop": s.Agent.Stopped(), "running_tasks": s.Agent.RunningTasks(),
 		"memory": s.Store.Stats(ctx),
 	}

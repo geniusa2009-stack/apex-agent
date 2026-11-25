@@ -61,6 +61,15 @@ func TestCodeGenerateRepairVerifyAndMemoryReuse(t *testing.T) {
 	if !strings.Contains(llm.Calls[1].Messages[0].Content, "AssertionError") {
 		t.Fatal("repair prompt did not include the actual execution error")
 	}
+	steps, _ := e.app.Store.ListSteps(e.ctx, task.ID)
+	if len(steps) != 6 { // 4 planned + 2 inserted repair steps, all persisted with renumbered seq
+		t.Fatalf("expected 6 persisted steps after repair insertion, got %d", len(steps))
+	}
+	for i, st := range steps {
+		if st.Seq != i {
+			t.Fatalf("step seq not renumbered: %d at index %d", st.Seq, i)
+		}
+	}
 	sols, _ := e.app.Store.ListSolutions(e.ctx, 10)
 	if len(sols) != 1 || !sols[0].Verified || !sols[0].Reusable || sols[0].Solution != fixed {
 		t.Fatalf("expected one verified solution with the fixed code: %+v", sols)
