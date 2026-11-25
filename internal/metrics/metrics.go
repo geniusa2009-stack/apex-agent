@@ -12,14 +12,14 @@ const window = 2048
 
 // Summary is a latency summary for one metric.
 type Summary struct {
-	Name  string  `json:"name"`
-	Count int64   `json:"count"`
-	Errors int64  `json:"errors"`
-	Mean  float64 `json:"mean_ms"`
-	P50   float64 `json:"p50_ms"`
-	P95   float64 `json:"p95_ms"`
-	P99   float64 `json:"p99_ms"`
-	Max   float64 `json:"max_ms"`
+	Name   string  `json:"name"`
+	Count  int64   `json:"count"`
+	Errors int64   `json:"errors"`
+	Mean   float64 `json:"mean_ms"`
+	P50    float64 `json:"p50_ms"`
+	P95    float64 `json:"p95_ms"`
+	P99    float64 `json:"p99_ms"`
+	Max    float64 `json:"max_ms"`
 	// Sufficient is false when there are too few samples for p95/p99 to be meaningful.
 	Sufficient bool `json:"sufficient_samples"`
 }

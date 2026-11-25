@@ -1,0 +1,422 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/apex-agent/apex/internal/browser"
+	"github.com/apex-agent/apex/internal/events"
+	"github.com/apex-agent/apex/internal/execution"
+	"github.com/apex-agent/apex/internal/memory"
+	"github.com/apex-agent/apex/internal/metrics"
+	"github.com/apex-agent/apex/internal/providers"
+	"github.com/apex-agent/apex/internal/research"
+	"github.com/apex-agent/apex/internal/tools"
+)
+
+// LLM is the provider router interface used by the agent.
+type LLM interface {
+	Chat(ctx context.Context, req providers.Request) (*providers.Response, error)
+	AnyAvailable() bool
+}
+
+// Options configure the agent.
+type Options struct {
+	Workers      int
+	MaxRepairs   int
+	MaxRetries   int
+	RetryBackoff time.Duration
+}
+
+// Agent owns task execution.
+type Agent struct {
+	store    *memory.Store
+	tools    *tools.Registry
+	llm      LLM
+	bus      *events.Bus
+	metrics  *metrics.Registry
+	log      *slog.Logger
+	sandbox  *execution.Sandbox
+	research *research.Service
+	browser  *browser.Client
+	opts     Options
+
+	queue   chan string
+	mu      sync.Mutex
+	running map[string]*control
+	queued  map[string]bool
+	stopped atomic.Bool
+	wg      sync.WaitGroup
+	baseCtx context.Context
+	cancel  context.CancelFunc
+}
+
+type control struct {
+	cancel context.CancelFunc
+	pause  atomic.Bool
+	reason atomic.Value
+}
+
+// Deps wires the agent's collaborators.
+type Deps struct {
+	Store    *memory.Store
+	Tools    *tools.Registry
+	LLM      LLM
+	Bus      *events.Bus
+	Metrics  *metrics.Registry
+	Log      *slog.Logger
+	Sandbox  *execution.Sandbox
+	Research *research.Service
+	Browser  *browser.Client
+}
+
+// New creates an agent and registers agent-level tools (llm.*, memory.lookup, research.gather, answer.compose, task.*).
+func New(d Deps, opts Options) *Agent {
+	if opts.Workers <= 0 {
+		opts.Workers = 2
+	}
+	if opts.MaxRepairs <= 0 {
+		opts.MaxRepairs = 2
+	}
+	if opts.MaxRetries <= 0 {
+		opts.MaxRetries = 2
+	}
+	if opts.RetryBackoff <= 0 {
+		opts.RetryBackoff = 500 * time.Millisecond
+	}
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	if d.Metrics == nil {
+		d.Metrics = metrics.New()
+	}
+	if d.Bus == nil {
+		d.Bus = events.New()
+	}
+	a := &Agent{store: d.Store, tools: d.Tools, llm: d.LLM, bus: d.Bus, metrics: d.Metrics, log: d.Log, sandbox: d.Sandbox,
+		research: d.Research, browser: d.Browser, opts: opts, queue: make(chan string, 1024), running: map[string]*control{}, queued: map[string]bool{}}
+	a.registerAgentTools()
+	return a
+}
+
+// Start launches workers and resumes interrupted tasks.
+func (a *Agent) Start(ctx context.Context) error {
+	a.baseCtx, a.cancel = context.WithCancel(ctx)
+	for i := 0; i < a.opts.Workers; i++ {
+		a.wg.Add(1)
+		go a.worker()
+	}
+	return a.recover(a.baseCtx)
+}
+
+// Shutdown stops workers. Running tasks are checkpointed and marked for resumption on next start.
+func (a *Agent) Shutdown(timeout time.Duration) {
+	a.mu.Lock()
+	for _, c := range a.running {
+		c.reason.Store("service shutdown")
+		c.pause.Store(true)
+		c.cancel()
+	}
+	a.mu.Unlock()
+	if a.cancel != nil {
+		a.cancel()
+	}
+	done := make(chan struct{})
+	go func() { a.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
+func (a *Agent) worker() {
+	defer a.wg.Done()
+	for {
+		select {
+		case <-a.baseCtx.Done():
+			return
+		case id := <-a.queue:
+			a.mu.Lock()
+			delete(a.queued, id)
+			a.mu.Unlock()
+			if a.stopped.Load() {
+				continue // left in queued/resuming state; Start() of global run re-enqueues
+			}
+			a.runTask(id)
+		}
+	}
+}
+
+func (a *Agent) enqueue(id string) {
+	a.mu.Lock()
+	if a.queued[id] || a.running[id] != nil {
+		a.mu.Unlock()
+		return
+	}
+	a.queued[id] = true
+	a.mu.Unlock()
+	select {
+	case a.queue <- id:
+	default:
+		a.log.Error("task queue full", "task", id)
+	}
+}
+
+// recover resumes tasks interrupted by a crash or restart.
+func (a *Agent) recover(ctx context.Context) error {
+	tasks, err := a.store.ListTasks(ctx, strings.Join([]string{memory.StateQueued, memory.StateRunning, memory.StateResuming}, ","), 500)
+	if err != nil {
+		return err
+	}
+	for i := len(tasks) - 1; i >= 0; i-- { // oldest first
+		t := tasks[i]
+		if t.State == memory.StateRunning {
+			cp := loadCheckpoint(t.Checkpoint)
+			cp.Recovered++
+			t.Checkpoint, _ = json.Marshal(cp)
+			t.State, t.StateReason = memory.StateResuming, "service restarted; resuming from checkpoint"
+			_ = a.store.UpdateTask(ctx, t)
+			a.observe(ctx, t.ID, "", "observe", "recovery", "Service restarted while task was running; resuming from last checkpoint.", map[string]any{"cursor": cp.Cursor})
+		}
+		a.enqueue(t.ID)
+	}
+	return nil
+}
+
+// NewID returns a random task id.
+func NewID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "t_" + hex.EncodeToString(b)
+}
+
+// Submit creates and enqueues a task.
+func (a *Agent) Submit(ctx context.Context, goal, lang, source string) (*memory.Task, error) {
+	goal = strings.TrimSpace(goal)
+	if goal == "" {
+		return nil, errors.New("goal is empty")
+	}
+	t := &memory.Task{ID: NewID(), Goal: goal, Lang: lang, Source: source, State: memory.StateQueued}
+	if t.Lang == "" {
+		t.Lang = "auto"
+	}
+	if err := a.store.CreateTask(ctx, t); err != nil {
+		return nil, err
+	}
+	a.store.Audit("user", "task.create", t.ID, map[string]any{"source": source})
+	a.publish("task.created", t.ID, map[string]any{"goal": goal})
+	if !a.stopped.Load() {
+		a.enqueue(t.ID)
+	}
+	return t, nil
+}
+
+// Wait blocks until the task reaches a terminal or paused state, or ctx ends.
+func (a *Agent) Wait(ctx context.Context, id string) (*memory.Task, error) {
+	sub, cancel := a.bus.Subscribe()
+	defer cancel()
+	for {
+		t, err := a.store.GetTask(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if memory.Terminal(t.State) || t.State == memory.StatePaused {
+			return t, nil
+		}
+		select {
+		case <-ctx.Done():
+			return t, ctx.Err()
+		case <-sub:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// ErrInvalidTransition is returned for disallowed state changes.
+var ErrInvalidTransition = errors.New("invalid task state transition")
+
+// Pause requests a pause. A running task pauses at the next step boundary (in-flight actions finish safely).
+func (a *Agent) Pause(ctx context.Context, id, reason string) (*memory.Task, error) {
+	t, err := a.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if memory.Terminal(t.State) || t.State == memory.StatePaused {
+		return t, ErrInvalidTransition
+	}
+	if reason == "" {
+		reason = "paused by user"
+	}
+	a.mu.Lock()
+	c := a.running[id]
+	a.mu.Unlock()
+	if c != nil {
+		c.reason.Store(reason)
+		c.pause.Store(true)
+		a.store.Audit("user", "task.pause", id, map[string]any{"reason": reason})
+		return t, nil
+	}
+	t.State, t.StateReason = memory.StatePaused, reason
+	err = a.store.UpdateTask(ctx, t)
+	a.store.Audit("user", "task.pause", id, map[string]any{"reason": reason})
+	a.publish("task.state", id, map[string]any{"state": t.State})
+	return t, err
+}
+
+// Resume re-queues a paused task.
+func (a *Agent) Resume(ctx context.Context, id string) (*memory.Task, error) {
+	t, err := a.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if t.State != memory.StatePaused {
+		return t, ErrInvalidTransition
+	}
+	t.State, t.StateReason = memory.StateResuming, "resumed by user"
+	if err := a.store.UpdateTask(ctx, t); err != nil {
+		return nil, err
+	}
+	a.store.Audit("user", "task.resume", id, nil)
+	a.publish("task.state", id, map[string]any{"state": t.State})
+	if !a.stopped.Load() {
+		a.enqueue(id)
+	}
+	return t, nil
+}
+
+// Cancel cancels a task (running tasks are interrupted).
+func (a *Agent) Cancel(ctx context.Context, id string) (*memory.Task, error) {
+	t, err := a.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if memory.Terminal(t.State) {
+		return t, ErrInvalidTransition
+	}
+	a.mu.Lock()
+	c := a.running[id]
+	a.mu.Unlock()
+	t.State, t.StateReason = memory.StateCancelled, "cancelled by user"
+	if err := a.store.UpdateTask(ctx, t); err != nil {
+		return nil, err
+	}
+	if c != nil {
+		c.cancel()
+	}
+	a.store.Audit("user", "task.cancel", id, nil)
+	a.publish("task.state", id, map[string]any{"state": t.State})
+	return t, nil
+}
+
+// Approve approves or rejects the step awaiting approval, then resumes the task.
+func (a *Agent) Approve(ctx context.Context, id string, approve bool) (*memory.Task, error) {
+	t, err := a.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cp := loadCheckpoint(t.Checkpoint)
+	if t.State != memory.StatePaused || cp.Cursor >= len(cp.States) || cp.States[cp.Cursor].Status != memory.StepAwaitingApproval {
+		return t, fmt.Errorf("%w: no step is awaiting approval", ErrInvalidTransition)
+	}
+	st := &cp.States[cp.Cursor]
+	if approve {
+		st.Approved = true
+		st.Status = memory.StepPending
+	} else {
+		st.Status = memory.StepSkipped
+		st.Decision = "rejected by user"
+		st.Error = "user rejected this action"
+		cp.Failures = append(cp.Failures, fmt.Sprintf("step %d rejected by user", cp.Cursor+1))
+		cp.Cursor++
+	}
+	t.Checkpoint, _ = json.Marshal(cp)
+	t.State, t.StateReason = memory.StateResuming, map[bool]string{true: "approved by user", false: "action rejected by user"}[approve]
+	if err := a.store.UpdateTask(ctx, t); err != nil {
+		return nil, err
+	}
+	a.store.Audit("user", map[bool]string{true: "task.approve", false: "task.reject"}[approve], id, map[string]any{"step": cp.Cursor})
+	a.publish("task.state", id, map[string]any{"state": t.State})
+	if !a.stopped.Load() {
+		a.enqueue(id)
+	}
+	return t, nil
+}
+
+// EmergencyStop halts all execution: running tasks are interrupted and paused, no new tasks start, browser actions stop.
+func (a *Agent) EmergencyStop(ctx context.Context) map[string]any {
+	a.stopped.Store(true)
+	a.mu.Lock()
+	n := 0
+	for _, c := range a.running {
+		c.reason.Store("emergency stop")
+		c.pause.Store(true)
+		c.cancel()
+		n++
+	}
+	a.mu.Unlock()
+	res := map[string]any{"stopped": true, "interrupted_tasks": n}
+	if a.browser != nil {
+		if _, err := a.browser.Control(ctx, "stop"); err != nil {
+			res["browser"] = err.Error()
+		} else {
+			res["browser"] = "stopped"
+		}
+	}
+	a.store.Audit("user", "global.stop", "", res)
+	a.publish("global.stop", "", res)
+	return res
+}
+
+// Release lifts an emergency stop and re-enqueues queued/resuming tasks.
+func (a *Agent) Release(ctx context.Context) error {
+	a.stopped.Store(false)
+	if a.browser != nil {
+		_, _ = a.browser.Control(ctx, "resume")
+	}
+	a.store.Audit("user", "global.start", "", nil)
+	a.publish("global.start", "", nil)
+	tasks, err := a.store.ListTasks(ctx, memory.StateQueued+","+memory.StateResuming, 500)
+	if err != nil {
+		return err
+	}
+	for i := len(tasks) - 1; i >= 0; i-- {
+		a.enqueue(tasks[i].ID)
+	}
+	return nil
+}
+
+// Stopped reports whether the global stop is active.
+func (a *Agent) Stopped() bool { return a.stopped.Load() }
+
+// RunningTasks returns ids of currently executing tasks.
+func (a *Agent) RunningTasks() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for id := range a.running {
+		out = append(out, id)
+	}
+	return out
+}
+
+func (a *Agent) publish(typ, taskID string, data map[string]any) {
+	a.bus.Publish(events.Event{Type: typ, TaskID: taskID, Data: data})
+}
+
+func (a *Agent) observe(ctx context.Context, taskID, stepID, stage, kind, summary string, data any) {
+	b, _ := json.Marshal(data)
+	o := &memory.Observation{TaskID: taskID, StepID: stepID, Stage: stage, Kind: kind, Summary: summary, Data: b}
+	if err := a.store.AddObservation(context.WithoutCancel(ctx), o); err != nil {
+		a.log.Warn("store observation", "err", err)
+	}
+	a.publish("observation", taskID, map[string]any{"stage": stage, "kind": kind, "summary": summary, "step_id": stepID})
+}

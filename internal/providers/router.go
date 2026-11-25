@@ -24,17 +24,17 @@ type HealthSink interface {
 }
 
 type health struct {
-	consecutive  int
-	openUntil    time.Time
-	openReason   string
-	latencyEWMA  float64
-	successes    int64
-	failures     int64
-	lastError    string
-	lastStatus   int
-	lastOK       time.Time
-	probedOK     bool
-	probed       bool
+	consecutive int
+	openUntil   time.Time
+	openReason  string
+	latencyEWMA float64
+	successes   int64
+	failures    int64
+	lastError   string
+	lastStatus  int
+	lastOK      time.Time
+	probedOK    bool
+	probed      bool
 }
 
 // Status is the public view of a provider's health.
@@ -56,14 +56,14 @@ type Status struct {
 
 // RouterOptions tunes retry and circuit behaviour.
 type RouterOptions struct {
-	MaxRetries      int           // retries per provider for retryable errors
-	BaseBackoff     time.Duration // first backoff
-	MaxBackoff      time.Duration
-	FailureThreshold int          // consecutive failures before the circuit opens
-	Cooldown        time.Duration // base open duration
-	AuthCooldown    time.Duration // circuit duration after auth failure
-	Order           []string      // configured preference order
-	CallTimeout     time.Duration // optional per-attempt timeout on top of adapter HTTP timeouts
+	MaxRetries       int           // retries per provider for retryable errors
+	BaseBackoff      time.Duration // first backoff
+	MaxBackoff       time.Duration
+	FailureThreshold int           // consecutive failures before the circuit opens
+	Cooldown         time.Duration // base open duration
+	AuthCooldown     time.Duration // circuit duration after auth failure
+	Order            []string      // configured preference order
+	CallTimeout      time.Duration // optional per-attempt timeout on top of adapter HTTP timeouts
 }
 
 // Router selects providers by task type, health and latency, with retries and fallback.

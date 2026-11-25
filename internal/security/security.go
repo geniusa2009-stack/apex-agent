@@ -17,9 +17,9 @@ import (
 
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-]{8,}`),
-	regexp.MustCompile(`gsk_[A-Za-z0-9]{16,}`),                // Groq
-	regexp.MustCompile(`AIza[0-9A-Za-z_\-]{20,}`),              // Google
-	regexp.MustCompile(`sk-[A-Za-z0-9_\-]{16,}`),               // generic OpenAI-style
+	regexp.MustCompile(`gsk_[A-Za-z0-9]{16,}`),    // Groq
+	regexp.MustCompile(`AIza[0-9A-Za-z_\-]{20,}`), // Google
+	regexp.MustCompile(`sk-[A-Za-z0-9_\-]{16,}`),  // generic OpenAI-style
 	regexp.MustCompile(`(?i)(api[_-]?key|token|secret|password|passwd|otp|cookie|session[_-]?id)(["'\s:=]+)([^\s"'&,}]{4,})`),
 	regexp.MustCompile(`(?i)x-goog-api-key:\s*\S+`),
 }

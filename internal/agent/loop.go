@@ -1,0 +1,741 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/apex-agent/apex/internal/browser"
+	"github.com/apex-agent/apex/internal/memory"
+	"github.com/apex-agent/apex/internal/planner"
+	"github.com/apex-agent/apex/internal/providers"
+	"github.com/apex-agent/apex/internal/tools"
+)
+
+func (a *Agent) save(ctx context.Context, t *memory.Task, cp *Checkpoint) {
+	t.Checkpoint, _ = json.Marshal(cp)
+	if err := a.store.UpdateTask(context.WithoutCancel(ctx), t); err != nil {
+		a.log.Error("checkpoint save failed", "task", t.ID, "err", err)
+	}
+}
+
+func (a *Agent) saveStep(ctx context.Context, t *memory.Task, cp *Checkpoint, i int) {
+	if i >= len(cp.States) || cp.Plan == nil || i >= len(cp.Plan.Steps) {
+		return
+	}
+	st, ps := cp.States[i], cp.Plan.Steps[i]
+	args, _ := json.Marshal(ps.Args)
+	out, _ := json.Marshal(st.Output)
+	if len(out) > 200_000 {
+		out, _ = json.Marshal(map[string]any{"truncated": true})
+	}
+	ver, _ := json.Marshal(st.Verification)
+	if string(ver) == "null" {
+		ver = []byte("{}")
+	}
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	row := &memory.Step{ID: st.StepID, TaskID: t.ID, Seq: i, Tool: ps.Tool, Args: args, Purpose: ps.Purpose, Status: st.Status,
+		Attempts: st.Attempts, IdempotencyKey: st.Key, Output: out, Verification: ver, Error: st.Error}
+	if st.Status == memory.StepInProgress {
+		row.StartedAt = &ts
+	} else if st.Status != memory.StepPending {
+		row.FinishedAt = &ts
+	}
+	if err := a.store.UpsertStep(context.WithoutCancel(ctx), row); err != nil {
+		a.log.Warn("save step", "err", err)
+	}
+	a.publish("step.updated", t.ID, map[string]any{"seq": i, "tool": ps.Tool, "status": st.Status, "purpose": ps.Purpose, "attempts": st.Attempts})
+}
+
+func stepKey(taskID string, seq int, tool string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s", taskID, seq, tool)))
+	return hex.EncodeToString(h[:12])
+}
+
+func (a *Agent) initStates(t *memory.Task, cp *Checkpoint, from int) {
+	for i := from; i < len(cp.Plan.Steps); i++ {
+		if i < len(cp.States) {
+			continue
+		}
+		cp.States = append(cp.States, StepState{StepID: fmt.Sprintf("%s-%03d", t.ID, i), Key: stepKey(t.ID, i, cp.Plan.Steps[i].Tool), Status: memory.StepPending})
+	}
+}
+
+// runTask executes one task until it completes, fails, pauses or is cancelled.
+func (a *Agent) runTask(id string) {
+	ctx, cancel := context.WithCancel(a.baseCtx)
+	defer cancel()
+	c := &control{cancel: cancel}
+	a.mu.Lock()
+	if a.running[id] != nil {
+		a.mu.Unlock()
+		return
+	}
+	a.running[id] = c
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.running, id)
+		a.mu.Unlock()
+	}()
+	// A single failing task must never crash the service.
+	defer func() {
+		if r := recover(); r != nil {
+			a.log.Error("task panicked", "task", id, "panic", fmt.Sprint(r))
+			if t, err := a.store.GetTask(context.Background(), id); err == nil && !memory.Terminal(t.State) {
+				t.State, t.StateReason = memory.StateFailed, fmt.Sprintf("internal error: %v", r)
+				_ = a.store.UpdateTask(context.Background(), t)
+				a.publish("task.state", id, map[string]any{"state": t.State})
+			}
+		}
+	}()
+
+	t, err := a.store.GetTask(ctx, id)
+	if err != nil || memory.Terminal(t.State) || t.State == memory.StatePaused {
+		return
+	}
+	start := time.Now()
+	cp := loadCheckpoint(t.Checkpoint)
+	t.State, t.StateReason = memory.StateRunning, ""
+	a.save(ctx, t, cp)
+	a.publish("task.state", id, map[string]any{"state": t.State})
+
+	if cp.Plan == nil {
+		u := a.stageUnderstand(ctx, t)
+		cp.Understanding = u
+		t.Intent = u.Intent
+		if t.Lang == "auto" || t.Lang == "" {
+			t.Lang = u.Lang
+		}
+		cp.Plan = a.stagePlan(ctx, t, u)
+		a.initStates(t, cp, 0)
+		a.save(ctx, t, cp)
+		for i := range cp.States {
+			a.saveStep(ctx, t, cp, i)
+		}
+	}
+	if cp.Cursor < len(cp.States) {
+		if s := cp.States[cp.Cursor].Status; s == memory.StepInProgress || s == memory.StepUnknownOutcome {
+			if paused := a.recoverStep(ctx, t, cp); paused {
+				return
+			}
+		}
+	}
+
+	for cp.Cursor < len(cp.Plan.Steps) {
+		if c.pause.Load() || ctx.Err() != nil {
+			a.interrupt(t, cp, c)
+			return
+		}
+		i := cp.Cursor
+		step := cp.Plan.Steps[i]
+		st := &cp.States[i]
+
+		a.stageObserve(ctx, t, cp)
+		sel := a.stageSelect(ctx, t, cp, step)
+
+		var act ActOutput
+		if sel.Blocked != "" {
+			act = ActOutput{Err: errors.New(sel.Blocked), Error: sel.Blocked}
+		} else {
+			st.Status = memory.StepInProgress
+			st.Attempts++
+			st.Decision = ""
+			a.save(ctx, t, cp) // checkpoint BEFORE acting so a crash leaves a recoverable record
+			a.saveStep(ctx, t, cp, i)
+			act = a.stageAct(ctx, t, cp, step, sel)
+			if ctx.Err() != nil && act.Err != nil {
+				tool, _ := a.tools.Get(sel.Tool)
+				if tool != nil && tool.Idempotent {
+					st.Status = memory.StepPending
+				} else {
+					st.Status = memory.StepUnknownOutcome
+				}
+				st.Attempts--
+				a.interrupt(t, cp, c)
+				return
+			}
+		}
+
+		ver := a.stageVerify(step, act)
+		st.Verification, st.Output, st.Error = &ver, act.Output, act.Error
+		if act.Err == nil {
+			cp.Outputs[step.Ref] = act.Output
+		}
+		ref := a.stageReflect(ctx, t, cp, step, sel, act, ver)
+		st.Decision = ref.Decision
+
+		switch ref.Decision {
+		case DecideContinue:
+			st.Status = memory.StepSucceeded
+			cp.Cursor++
+		case DecideSkip:
+			st.Status = memory.StepSkipped
+			cp.Cursor++
+		case DecideRetry:
+			st.Status = memory.StepPending
+			a.saveStep(ctx, t, cp, i)
+			a.save(ctx, t, cp)
+			select {
+			case <-ctx.Done():
+			case <-time.After(a.opts.RetryBackoff * time.Duration(st.Attempts)):
+			}
+			continue
+		case DecideRepair:
+			st.Status = memory.StepFailed
+			cp.Repairs++
+			rest := append([]planner.PlanStep{}, cp.Plan.Steps[i+1:]...)
+			cp.Plan.Steps = append(append(cp.Plan.Steps[:i+1], ref.NewSteps...), rest...)
+			// States for inserted steps are appended at the right indexes.
+			newStates := make([]StepState, 0, len(cp.Plan.Steps))
+			newStates = append(newStates, cp.States[:i+1]...)
+			for j := range ref.NewSteps {
+				seq := len(cp.States) + j // unique sequence numbers for new rows
+				newStates = append(newStates, StepState{StepID: fmt.Sprintf("%s-%03d", t.ID, seq), Key: stepKey(t.ID, seq, ref.NewSteps[j].Tool), Status: memory.StepPending})
+			}
+			newStates = append(newStates, cp.States[i+1:]...)
+			cp.States = newStates
+			cp.Cursor++
+			// Persist reordered rows (seq = plan index).
+			a.save(ctx, t, cp)
+			for j := i; j < len(cp.States); j++ {
+				a.saveStep(ctx, t, cp, j)
+			}
+			continue
+		case DecideFail:
+			st.Status = memory.StepFailed
+			cp.Failures = append(cp.Failures, fmt.Sprintf("%s: %s", step.Tool, firstNonEmpty(act.Error, ver.Reason)))
+			// Skip dependent steps but still compose an honest answer.
+			next := len(cp.Plan.Steps)
+			for j := len(cp.Plan.Steps) - 1; j > i; j-- {
+				if cp.Plan.Steps[j].Tool == "answer.compose" {
+					next = j
+					break
+				}
+			}
+			for j := i + 1; j < next; j++ {
+				cp.States[j].Status = memory.StepSkipped
+				cp.States[j].Decision = "skipped after failure of step " + fmt.Sprint(i+1)
+				a.saveStep(ctx, t, cp, j)
+			}
+			cp.Cursor = next
+		case DecideApproval:
+			st.Status = memory.StepAwaitingApproval
+			st.Attempts--
+			t.State, t.StateReason = memory.StatePaused, "awaiting approval: "+act.Approval
+			a.saveStep(ctx, t, cp, i)
+			a.save(ctx, t, cp)
+			a.publish("task.approval_required", t.ID, map[string]any{"step": i, "tool": step.Tool, "reason": act.Approval, "args": sel.Args})
+			a.publish("task.state", t.ID, map[string]any{"state": t.State, "reason": t.StateReason})
+			return
+		}
+		a.saveStep(ctx, t, cp, i)
+		a.save(ctx, t, cp)
+	}
+	a.finish(ctx, t, cp, start)
+}
+
+func firstNonEmpty(s ...string) string {
+	for _, x := range s {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
+}
+
+// interrupt persists state after a pause/cancel/shutdown request.
+func (a *Agent) interrupt(t *memory.Task, cp *Checkpoint, c *control) {
+	ctx := context.Background()
+	cur, err := a.store.GetTask(ctx, t.ID)
+	if err == nil && cur.State == memory.StateCancelled {
+		cur.Checkpoint, _ = json.Marshal(cp)
+		_ = a.store.UpdateTask(ctx, cur)
+		a.observe(ctx, t.ID, "", "reflect", "info", "Task cancelled; execution stopped.", nil)
+		return
+	}
+	reason, _ := c.reason.Load().(string)
+	if reason == "" {
+		reason = "paused"
+	}
+	t.State, t.StateReason = memory.StatePaused, reason
+	if reason == "service shutdown" {
+		t.State = memory.StateResuming // resumes automatically on next start
+	}
+	a.save(ctx, t, cp)
+	if cp.Cursor < len(cp.States) {
+		a.saveStep(ctx, t, cp, cp.Cursor)
+	}
+	a.observe(ctx, t.ID, "", "reflect", "info", "Execution interrupted: "+reason, map[string]any{"cursor": cp.Cursor})
+	a.publish("task.state", t.ID, map[string]any{"state": t.State, "reason": reason})
+}
+
+// recoverStep handles a step that was in flight when the service stopped. Returns true if the task paused.
+func (a *Agent) recoverStep(ctx context.Context, t *memory.Task, cp *Checkpoint) bool {
+	i := cp.Cursor
+	st := &cp.States[i]
+	step := cp.Plan.Steps[i]
+	tool, _ := a.tools.Get(step.Tool)
+	if tool != nil && tool.Idempotent {
+		st.Status = memory.StepPending
+		a.observe(ctx, t.ID, st.StepID, "reflect", "recovery", fmt.Sprintf("Step %d (%s) was interrupted; it is idempotent, re-running it.", i+1, step.Tool), nil)
+		return false
+	}
+	if prev, err := a.store.SuccessfulExecution(ctx, st.Key); err == nil {
+		var out map[string]any
+		_ = json.Unmarshal(prev.Output, &out)
+		st.Status, st.Output = memory.StepSucceeded, out
+		cp.Outputs[step.Ref] = out
+		cp.Cursor++
+		a.observe(ctx, t.ID, st.StepID, "verify", "recovery", fmt.Sprintf("Step %d (%s) had completed before the interruption (audit log); not repeating it.", i+1, step.Tool), nil)
+		a.saveStep(ctx, t, cp, i)
+		a.save(ctx, t, cp)
+		return false
+	}
+	// Outcome unknown for a state-changing action: never repeat silently.
+	st.Status = memory.StepAwaitingApproval
+	reason := fmt.Sprintf("step %d (%s) was interrupted and its outcome is unknown; approve to re-run it (it may repeat the action) or reject to skip", i+1, step.Tool)
+	t.State, t.StateReason = memory.StatePaused, "awaiting approval: "+reason
+	a.observe(ctx, t.ID, st.StepID, "reflect", "recovery", reason, nil)
+	a.saveStep(ctx, t, cp, i)
+	a.save(ctx, t, cp)
+	a.publish("task.approval_required", t.ID, map[string]any{"step": i, "tool": step.Tool, "reason": reason})
+	return true
+}
+
+// ---------------- Stages ----------------
+
+// stageUnderstand: classify the request (deterministic first; LLM only when ambiguous).
+func (a *Agent) stageUnderstand(ctx context.Context, t *memory.Task) *planner.Understanding {
+	done := a.metrics.Time("stage.understand")
+	u := planner.Understand(t.Goal)
+	if u.Confidence < 0.6 && a.llm != nil {
+		u = planner.Refine(ctx, a.llm, u)
+	}
+	done(true)
+	a.observe(ctx, t.ID, "", "understand", "decision", fmt.Sprintf("Intent=%s (%s, confidence %.2f), lang=%s, code language=%s",
+		u.Intent, u.Method, u.Confidence, u.Lang, nzs(u.Language, "-")), u)
+	return u
+}
+
+// stagePlan: build the typed plan.
+func (a *Agent) stagePlan(ctx context.Context, t *memory.Task, u *planner.Understanding) *planner.Plan {
+	p := planner.Build(u)
+	var names []string
+	for _, s := range p.Steps {
+		names = append(names, s.Tool)
+	}
+	a.observe(ctx, t.ID, "", "plan", "decision", p.Summary+" Steps: "+strings.Join(names, " → "), p)
+	return p
+}
+
+// stageObserve: summarise progress and (for browser tasks) current browser state.
+func (a *Agent) stageObserve(ctx context.Context, t *memory.Task, cp *Checkpoint) ObserveOutput {
+	o := ObserveOutput{Completed: cp.Cursor, Remaining: len(cp.Plan.Steps) - cp.Cursor}
+	if strings.HasPrefix(cp.Plan.Steps[cp.Cursor].Tool, "browser.") && a.browser != nil {
+		if h, err := a.browser.Health(ctx); err == nil {
+			o.Browser = map[string]any{"connected": h["connected"], "url": h["current_url"], "title": h["title"]}
+		}
+	}
+	o.Summary = fmt.Sprintf("step %d/%d: %s", cp.Cursor+1, len(cp.Plan.Steps), cp.Plan.Steps[cp.Cursor].Purpose)
+	a.publish("task.progress", t.ID, map[string]any{"cursor": cp.Cursor, "total": len(cp.Plan.Steps), "summary": o.Summary, "browser": o.Browser})
+	return o
+}
+
+// lookupPath resolves "ref.key.sub" against step outputs.
+func lookupPath(outputs map[string]map[string]any, path string) (any, bool) {
+	parts := strings.Split(path, ".")
+	out, ok := outputs[parts[0]]
+	if !ok {
+		return nil, false
+	}
+	var cur any = out
+	for _, p := range parts[1:] {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		cur, ok = m[p]
+		if !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// stageSelect: resolve arguments from earlier outputs, validate them, and refuse repeats of failed actions.
+func (a *Agent) stageSelect(ctx context.Context, t *memory.Task, cp *Checkpoint, step planner.PlanStep) SelectOutput {
+	args := map[string]any{}
+	for k, v := range step.Args {
+		args[k] = v
+	}
+	for arg, path := range step.From {
+		if v, ok := lookupPath(cp.Outputs, path); ok && v != nil {
+			args[arg] = v
+		}
+	}
+	sel := SelectOutput{Tool: step.Tool, Args: args, Fingerprint: planner.ActionFingerprint(step.Tool, args)}
+	if err := a.tools.CheckArgs(step.Tool, args); err != nil {
+		sel.Blocked = err.Error()
+		return sel
+	}
+	st := cp.States[cp.Cursor]
+	retrying := st.Attempts > 0 && st.Decision == DecideRetry
+	if cp.Failed[sel.Fingerprint] > 0 && !retrying && !st.Approved {
+		sel.Blocked = "identical action already failed; refusing to repeat it without a changed plan"
+	}
+	if cp.Failed[sel.Fingerprint] > a.opts.MaxRetries {
+		sel.Blocked = "identical action failed repeatedly; refusing to repeat it"
+	}
+	return sel
+}
+
+// stageAct: execute the selected tool through the validated registry.
+func (a *Agent) stageAct(ctx context.Context, t *memory.Task, cp *Checkpoint, step planner.PlanStep, sel SelectOutput) ActOutput {
+	st := cp.States[cp.Cursor]
+	start := time.Now()
+	out, err := a.tools.Execute(ctx, sel.Tool, &tools.Call{TaskID: t.ID, StepID: st.StepID, IdempotencyKey: st.Key, Approved: st.Approved, Args: sel.Args})
+	act := ActOutput{Output: normalize(out), Err: err, DurationMS: float64(time.Since(start).Microseconds()) / 1000}
+	if err != nil {
+		act.Error = err.Error()
+		var ar *tools.ErrApprovalRequired
+		if errors.As(err, &ar) {
+			act.Approval = ar.Reason
+		}
+	}
+	if p, ok := act.Output["_provider"].(map[string]any); ok {
+		cp.LLM = append(cp.LLM, LLMUse{Step: step.Ref, Provider: fmt.Sprint(p["provider"]), Model: fmt.Sprint(p["model"]), LatencyMS: toF(p["latency_ms"])})
+	}
+	sum := fmt.Sprintf("%s → ok in %.0fms", sel.Tool, act.DurationMS)
+	kind := "evidence"
+	if err != nil {
+		sum, kind = fmt.Sprintf("%s → error: %s", sel.Tool, truncate(act.Error, 300)), "error"
+	}
+	a.observe(ctx, t.ID, st.StepID, "act", kind, sum, map[string]any{"args": summarizeArgs(sel.Args), "duration_ms": act.DurationMS})
+	return act
+}
+
+func toF(v any) float64 {
+	f, _ := v.(float64)
+	return f
+}
+
+func summarizeArgs(args map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range args {
+		if s, ok := v.(string); ok && len(s) > 200 {
+			v = s[:200] + "…"
+		}
+		if _, ok := v.(map[string]any); ok && k != "target" && k != "expect" {
+			v = "{…}"
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalize(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return m
+	}
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// stageVerify: check the step's postcondition against real evidence.
+func (a *Agent) stageVerify(step planner.PlanStep, act ActOutput) VerifyOutput {
+	v := VerifyOutput{Kind: step.Verify.Kind}
+	if act.Err != nil {
+		v.Reason = "tool error: " + truncate(act.Error, 300)
+		return v
+	}
+	out := act.Output
+	switch step.Verify.Kind {
+	case "", "none", "answer":
+		v.Passed = true
+		v.Reason = "tool completed"
+		if step.Verify.Kind == "answer" {
+			txt, _ := out["text"].(string)
+			v.Passed = strings.TrimSpace(txt) != ""
+		}
+	case "exit_zero":
+		run, _ := out["run"].(map[string]any)
+		ok, _ := run["ok"].(bool)
+		v.Passed = ok
+		v.Evidence = map[string]any{"exit_code": run["exit_code"], "timed_out": run["timed_out"], "stage": run["stage"], "sandbox": run["sandbox"],
+			"stdout": truncate(fmt.Sprint(run["stdout"]), 1500), "stderr": truncate(fmt.Sprint(run["stderr"]), 1500)}
+		if ok {
+			v.Reason = "program exited with code 0 in the sandbox"
+		} else {
+			v.Reason = fmt.Sprintf("program failed (stage=%v exit=%v timed_out=%v)", run["stage"], run["exit_code"], run["timed_out"])
+		}
+	case "valid":
+		val, _ := out["validation"].(map[string]any)
+		ok, isBool := val["ok"].(bool)
+		v.Passed = !isBool || ok
+		v.Evidence = map[string]any{"validation": val}
+		v.Reason = map[bool]string{true: "syntax valid (or no validator)", false: "syntax errors found"}[v.Passed]
+	case "non_empty":
+		key, _ := step.Verify.Params["key"].(string)
+		s, _ := out[key].(string)
+		v.Passed = strings.TrimSpace(s) != ""
+		v.Reason = map[bool]string{true: key + " present", false: "model output did not contain " + key}[v.Passed]
+	case "has_results":
+		g, _ := out["gathered"].(map[string]any)
+		pages, _ := g["pages"].([]any)
+		results, _ := g["results"].([]any)
+		v.Passed = len(pages) > 0 || len(results) > 0
+		v.Evidence = map[string]any{"pages": len(pages), "results": len(results)}
+		v.Reason = fmt.Sprintf("%d results, %d pages read", len(results), len(pages))
+	case "page_loaded":
+		status := toF(out["status"])
+		url, _ := out["url"].(string)
+		v.Passed = url != "" && (status == 0 || status < 400)
+		v.Evidence = map[string]any{"url": url, "status": status, "title": out["title"]}
+		v.Reason = fmt.Sprintf("loaded %s (HTTP %v)", url, status)
+	case "expect":
+		ver, has := out["verified"].(bool)
+		v.Passed = !has || ver
+		v.Evidence = map[string]any{"verification": out["verification"], "locator": out["locator"]}
+		v.Reason = fmt.Sprint(out["verification_detail"])
+		if v.Reason == "<nil>" {
+			v.Reason = "action completed"
+		}
+	default:
+		v.Passed = true
+	}
+	return v
+}
+
+func isTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	var be *browser.Error
+	if errors.As(err, &be) {
+		switch be.Code {
+		case "service_unreachable", "browser_disconnected", "timeout", "stale_element", "navigation_interrupted", "page_crashed":
+			return true
+		}
+		return false
+	}
+	if errors.Is(err, providers.ErrAllUnavailable) {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "timed out") || strings.Contains(s, "timeout") || strings.Contains(s, "connection refused") || strings.Contains(s, "temporarily")
+}
+
+// stageReflect: decide whether to continue, retry, repair (changed strategy), skip, fail or ask for approval.
+func (a *Agent) stageReflect(ctx context.Context, t *memory.Task, cp *Checkpoint, step planner.PlanStep, sel SelectOutput, act ActOutput, ver VerifyOutput) ReflectOutput {
+	st := cp.States[cp.Cursor]
+	r := ReflectOutput{Decision: DecideContinue, Summary: "verified: " + ver.Reason}
+	switch {
+	case act.Approval != "":
+		r = ReflectOutput{Decision: DecideApproval, Summary: "user approval required: " + act.Approval}
+	case act.Err != nil || !ver.Passed:
+		cp.Failed[sel.Fingerprint]++
+		if act.Err != nil && isTransient(act.Err) && st.Attempts <= a.opts.MaxRetries && sel.Blocked == "" {
+			r = ReflectOutput{Decision: DecideRetry, Summary: fmt.Sprintf("transient failure (%s); retry %d/%d", truncate(act.Error, 120), st.Attempts, a.opts.MaxRetries)}
+		} else if steps, why := a.repairFor(cp, step, act, ver); steps != nil {
+			r = ReflectOutput{Decision: DecideRepair, Summary: "changing strategy: " + why, NewSteps: steps}
+		} else if step.Optional {
+			r = ReflectOutput{Decision: DecideSkip, Summary: "optional step failed; continuing without it: " + firstNonEmpty(act.Error, ver.Reason)}
+		} else {
+			r = ReflectOutput{Decision: DecideFail, Summary: "cannot recover: " + firstNonEmpty(act.Error, ver.Reason)}
+		}
+	}
+	kind := "decision"
+	if r.Decision == DecideRetry || r.Decision == DecideRepair {
+		kind = "recovery"
+	} else if r.Decision == DecideFail {
+		kind = "error"
+	}
+	a.observe(ctx, t.ID, st.StepID, "verify", "evidence", fmt.Sprintf("%s: %s", map[bool]string{true: "PASS", false: "FAIL"}[ver.Passed], ver.Reason), ver)
+	a.observe(ctx, t.ID, st.StepID, "reflect", kind, r.Summary, map[string]any{"decision": r.Decision})
+	return r
+}
+
+// repairFor proposes a different strategy for a failed step, or nil.
+func (a *Agent) repairFor(cp *Checkpoint, step planner.PlanStep, act ActOutput, ver VerifyOutput) ([]planner.PlanStep, string) {
+	if cp.Repairs >= a.opts.MaxRepairs {
+		return nil, ""
+	}
+	u := cp.Understanding
+	switch {
+	case (step.Tool == "code.run" && step.Ref == "run") || (step.Tool == "code.validate" && step.Ref == "val" && step.From["code"] != ""):
+		if u == nil || (u.Intent != planner.IntentCodeGenerate && u.Intent != planner.IntentCodeDebug) {
+			return nil, ""
+		}
+		lang, _ := step.Args["language"].(string)
+		fix := planner.PlanStep{Ref: "gen", Tool: "llm.fix", Args: map[string]any{"language": lang, "request": u.Query, "attempt": float64(cp.Repairs + 1)},
+			From: map[string]string{"code": "gen.code", "run_result": "run.run", "validation": "val.validation"}, Purpose: fmt.Sprintf("repair attempt %d using the real error output", cp.Repairs+1),
+			Verify: planner.Verify{Kind: "non_empty", Params: map[string]any{"key": "code"}}}
+		check := step
+		check.Purpose = fmt.Sprintf("re-test after repair %d", cp.Repairs+1)
+		return []planner.PlanStep{fix, check}, "generated code failed verification; asking the model to fix it using the actual error output"
+	case (step.Tool == "llm.code" || step.Tool == "llm.fix") && act.Err == nil && !ver.Passed:
+		s := step
+		s.Args = copyArgs(step.Args)
+		s.Args["strict_format"] = true
+		s.Purpose = "regenerate with strict output format"
+		return []planner.PlanStep{s}, "model reply had no code block; regenerating with a stricter format instruction"
+	case step.Tool == "browser.act" && act.Err != nil:
+		var be *browser.Error
+		if !errors.As(act.Err, &be) || be.Code != "not_found" {
+			return nil, ""
+		}
+		target, _ := step.Args["target"].(map[string]any)
+		name, _ := target["name"].(string)
+		if name == "" || target["text"] != nil {
+			return nil, ""
+		}
+		s := step
+		s.Args = copyArgs(step.Args)
+		s.Args["target"] = map[string]any{"text": name}
+		s.Purpose = "retry with visible-text locator"
+		obs := planner.PlanStep{Ref: "obs_repair", Tool: "browser.observe", Args: map[string]any{"mode": "incremental"}, Purpose: "re-observe page after locator failure", Verify: planner.Verify{Kind: "none"}}
+		return []planner.PlanStep{obs, s}, fmt.Sprintf("no element with accessible name %q; re-observing and trying the visible-text locator", name)
+	}
+	return nil, ""
+}
+
+func copyArgs(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func nzs(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "…"
+}
+
+// finish: STORE MEMORY and complete the task.
+func (a *Agent) finish(ctx context.Context, t *memory.Task, cp *Checkpoint, start time.Time) {
+	ans, _ := cp.Outputs["answer"]["text"].(string)
+	meta := map[string]any{"failures": cp.Failures, "llm": cp.LLM, "repairs": cp.Repairs, "duration_ms": float64(time.Since(start).Milliseconds()),
+		"intent": t.Intent, "verification": cp.Outputs["answer"]["verification"], "sources": cp.Outputs["answer"]["sources"], "tested": cp.Outputs["answer"]["tested"]}
+	t.Result = ans
+	t.ResultMeta, _ = json.Marshal(meta)
+	if len(cp.Failures) > 0 {
+		t.State, t.StateReason = memory.StateFailed, strings.Join(cp.Failures, "; ")
+	} else {
+		t.State, t.StateReason = memory.StateCompleted, ""
+	}
+	a.storeMemory(ctx, t, cp, time.Since(start))
+	a.save(ctx, t, cp)
+	a.metrics.Observe("task.total", float64(time.Since(start).Microseconds())/1000, t.State == memory.StateCompleted, nil)
+	a.store.Audit("agent", "task."+t.State, t.ID, map[string]any{"failures": cp.Failures})
+	a.publish("task.state", t.ID, map[string]any{"state": t.State, "result": truncate(ans, 4000)})
+}
+
+// storeMemory persists solutions (verified only with evidence) and research knowledge.
+func (a *Agent) storeMemory(ctx context.Context, t *memory.Task, cp *Checkpoint, dur time.Duration) {
+	u := cp.Understanding
+	if u == nil {
+		return
+	}
+	switch u.Intent {
+	case planner.IntentCodeGenerate, planner.IntentCodeDebug:
+		code, _ := cp.Outputs["gen"]["code"].(string)
+		if code == "" {
+			return
+		}
+		if fromMem, _ := cp.Outputs["gen"]["from_memory"].(bool); fromMem && len(cp.Failures) == 0 {
+			a.observe(ctx, t.ID, "", "store", "info", "Reused a verified solution from memory and revalidated it; not storing a duplicate.", nil)
+			return
+		}
+		run, _ := cp.Outputs["run"]["run"].(map[string]any)
+		ranCode, _ := cp.Outputs["run"]["_code_hash"].(string)
+		verified := false
+		if ok, _ := run["ok"].(bool); ok && ranCode == hashCode(code) {
+			verified = true
+		}
+		prov, model := "", ""
+		if len(cp.LLM) > 0 {
+			prov, model = cp.LLM[len(cp.LLM)-1].Provider, cp.LLM[len(cp.LLM)-1].Model
+		}
+		input := u.Query
+		if u.Intent == planner.IntentCodeDebug {
+			input = u.Query + "\n" + u.Code
+		}
+		ev := map[string]any{"verified": verified}
+		ctxInfo := map[string]any{}
+		if run != nil {
+			ev["exit_code"], ev["stdout"], ev["sandbox"], ev["duration_ms"] = run["exit_code"], truncate(fmt.Sprint(run["stdout"]), 2000), run["sandbox"], run["duration_ms"]
+			if c, ok := run["context"].(map[string]any); ok {
+				ctxInfo = c
+			}
+		}
+		evb, _ := json.Marshal(ev)
+		cxb, _ := json.Marshal(ctxInfo)
+		vr, _ := json.Marshal(map[string]any{"repairs": cp.Repairs, "failures": cp.Failures})
+		outcome := "success"
+		if !verified {
+			outcome = "failure"
+			if run == nil {
+				outcome = "success" // not runnable language: produced but untested
+			}
+		}
+		conf := 0.4
+		if verified {
+			conf = 0.9
+		}
+		sol := &memory.Solution{Category: u.Language, InputDescription: input, Solution: code, Outcome: outcome, Verified: verified,
+			Evidence: evb, Context: cxb, ValidationResult: vr, DurationMS: float64(dur.Milliseconds()), Provider: prov, Model: model,
+			Confidence: conf, Reusable: verified, TaskID: t.ID}
+		if err := a.store.SaveSolution(ctx, sol); err != nil {
+			a.log.Warn("save solution", "err", err)
+			return
+		}
+		a.observe(ctx, t.ID, "", "store", "info", fmt.Sprintf("Stored solution #%d (verified=%v, outcome=%s).", sol.ID, verified, outcome), map[string]any{"solution_id": sol.ID})
+		a.publish("memory.stored", t.ID, map[string]any{"kind": "solution", "id": sol.ID, "verified": verified})
+	case planner.IntentResearch:
+		g, _ := cp.Outputs["search"]["gathered"].(map[string]any)
+		text, _ := cp.Outputs["gen"]["text"].(string)
+		if g == nil || text == "" {
+			return
+		}
+		var srcs []memory.Source
+		pages, _ := g["pages"].([]any)
+		for _, p := range pages {
+			pm, _ := p.(map[string]any)
+			srcs = append(srcs, memory.Source{URL: fmt.Sprint(pm["url"]), Title: fmt.Sprint(pm["title"]), Official: pm["official"] == true,
+				RetrievedAt: fmt.Sprint(pm["retrieved_at"]), ContentHash: fmt.Sprint(pm["content_hash"]), Excerpt: truncate(fmt.Sprint(pm["text"]), 800)})
+		}
+		id, err := a.store.SaveKnowledge(ctx, u.Query, truncate(u.Query, 120), text, len(srcs) > 0, t.ID, srcs)
+		if err != nil {
+			a.log.Warn("save knowledge", "err", err)
+			return
+		}
+		a.observe(ctx, t.ID, "", "store", "info", fmt.Sprintf("Stored research summary #%d with %d sources.", id, len(srcs)), nil)
+		a.publish("memory.stored", t.ID, map[string]any{"kind": "knowledge", "id": id})
+	}
+}
+
+func hashCode(code string) string {
+	h := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(h[:8])
+}

@@ -30,9 +30,9 @@ type Groq struct {
 // NewGroq creates the Groq adapter.
 func NewGroq(cfg config.ProviderConfig) *Groq { return &Groq{cfg: cfg, client: newClient(cfg.Timeout)} }
 
-func (g *Groq) Name() string                 { return "groq" }
-func (g *Groq) Model(string) string          { return g.cfg.Model }
-func (g *Groq) Configured() bool             { return g.cfg.APIKey != "" }
+func (g *Groq) Name() string        { return "groq" }
+func (g *Groq) Model(string) string { return g.cfg.Model }
+func (g *Groq) Configured() bool    { return g.cfg.APIKey != "" }
 func (g *Groq) Capabilities() Capabilities {
 	return Capabilities{JSONMode: true, Code: 0.8, Reasoning: 0.8, Arabic: 0.6}
 }

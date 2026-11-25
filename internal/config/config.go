@@ -12,37 +12,37 @@ import (
 
 // ProviderConfig is the per-provider configuration. APIKey is never serialised.
 type ProviderConfig struct {
-	Name     string        `json:"name"`
-	BaseURL  string        `json:"base_url"`
-	Model    string        `json:"model"`
-	CodeModel string       `json:"code_model,omitempty"`
-	APIKey   string        `json:"-"`
-	Timeout  time.Duration `json:"timeout"`
-	Enabled  bool          `json:"enabled"`
+	Name      string        `json:"name"`
+	BaseURL   string        `json:"base_url"`
+	Model     string        `json:"model"`
+	CodeModel string        `json:"code_model,omitempty"`
+	APIKey    string        `json:"-"`
+	Timeout   time.Duration `json:"timeout"`
+	Enabled   bool          `json:"enabled"`
 }
 
 // Config is the full service configuration.
 type Config struct {
-	Addr            string
-	DataDir         string
-	DBPath          string
-	WorkspacePaths  []string
-	APIToken        string `json:"-"`
-	AllowedOrigins  []string
-	BrowserURL      string
-	PythonBin       string
-	PythonDir       string
-	DashboardDir    string
-	Workers         int
-	ExecTimeout     time.Duration
-	ExecMemoryMB    int
-	LogLevel        string
-	SearchProvider  string
-	SearXNGURL      string
-	ProviderOrder   []string
-	MaxRetries      int
-	Providers       map[string]ProviderConfig
-	ChatWait        time.Duration
+	Addr           string
+	DataDir        string
+	DBPath         string
+	WorkspacePaths []string
+	APIToken       string `json:"-"`
+	AllowedOrigins []string
+	BrowserURL     string
+	PythonBin      string
+	PythonDir      string
+	DashboardDir   string
+	Workers        int
+	ExecTimeout    time.Duration
+	ExecMemoryMB   int
+	LogLevel       string
+	SearchProvider string
+	SearXNGURL     string
+	ProviderOrder  []string
+	MaxRetries     int
+	Providers      map[string]ProviderConfig
+	ChatWait       time.Duration
 }
 
 // Secrets returns every configured secret value so the logger can redact them.

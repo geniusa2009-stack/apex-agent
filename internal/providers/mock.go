@@ -30,10 +30,10 @@ func NewMock(name string, caps Capabilities, steps ...MockStep) *Mock {
 	return &Mock{name: name, caps: caps, steps: steps, configured: true}
 }
 
-func (m *Mock) Name() string                { return m.name }
-func (m *Mock) Model(string) string         { return "mock-" + m.name }
-func (m *Mock) Configured() bool            { return m.configured }
-func (m *Mock) Capabilities() Capabilities  { return m.caps }
+func (m *Mock) Name() string               { return m.name }
+func (m *Mock) Model(string) string        { return "mock-" + m.name }
+func (m *Mock) Configured() bool           { return m.configured }
+func (m *Mock) Capabilities() Capabilities { return m.caps }
 
 // SetConfigured toggles whether the router considers this provider.
 func (m *Mock) SetConfigured(v bool) { m.mu.Lock(); m.configured = v; m.mu.Unlock() }

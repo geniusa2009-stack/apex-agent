@@ -219,8 +219,8 @@ func (s *Store) UpdateTask(ctx context.Context, t *Task) error {
 		}
 		completed = *t.CompletedAt
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET intent=?, state=?, state_reason=?, checkpoint=?, result=?, result_meta=?, updated_at=?, completed_at=? WHERE id=?`,
-		t.Intent, t.State, t.StateReason, string(t.Checkpoint), t.Result, string(t.ResultMeta), t.UpdatedAt, completed, t.ID)
+	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET lang=?, intent=?, state=?, state_reason=?, checkpoint=?, result=?, result_meta=?, updated_at=?, completed_at=? WHERE id=?`,
+		t.Lang, t.Intent, t.State, t.StateReason, string(t.Checkpoint), t.Result, string(t.ResultMeta), t.UpdatedAt, completed, t.ID)
 	if err != nil {
 		return err
 	}

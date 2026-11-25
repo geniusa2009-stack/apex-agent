@@ -44,13 +44,13 @@ type Request struct {
 
 // Response is a normalised chat response.
 type Response struct {
-	Text         string  `json:"text"`
-	Provider     string  `json:"provider"`
-	Model        string  `json:"model"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
-	LatencyMS    float64 `json:"latency_ms"`
-	Attempts     int     `json:"attempts"`
+	Text         string   `json:"text"`
+	Provider     string   `json:"provider"`
+	Model        string   `json:"model"`
+	InputTokens  int      `json:"input_tokens"`
+	OutputTokens int      `json:"output_tokens"`
+	LatencyMS    float64  `json:"latency_ms"`
+	Attempts     int      `json:"attempts"`
 	Fallbacks    []string `json:"fallbacks,omitempty"`
 }
 

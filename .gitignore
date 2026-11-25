@@ -1,0 +1,8 @@
+/data/
+/bin/
+.env
+node_modules/
+dashboard/dist/
+browser-service/artifacts/
+*.log
+.DS_Store
