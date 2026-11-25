@@ -32,10 +32,10 @@ var storedTasks = []string{
 }
 
 type memQuery struct {
-	Q      string `json:"query"`
-	Want   int    `json:"want"` // 1-based index into storedTasks; 0 = none
-	Kind   string `json:"kind"` // paraphrase|cross_lingual|exact|near_miss|unrelated
-	Reuse  bool   `json:"reuse_expected"`
+	Q     string `json:"query"`
+	Want  int    `json:"want"` // 1-based index into storedTasks; 0 = none
+	Kind  string `json:"kind"` // paraphrase|cross_lingual|exact|near_miss|unrelated
+	Reuse bool   `json:"reuse_expected"`
 }
 
 var memQueries = []memQuery{
@@ -83,11 +83,11 @@ type methodResult struct {
 
 type row struct {
 	Query, Kind, Top string
-	TopID          int
-	Score          float64
-	Reusable       bool
-	Differences    []string
-	Correct        bool
+	TopID            int
+	Score            float64
+	Reusable         bool
+	Differences      []string
+	Correct          bool
 }
 
 func runMemoryEval(ctx context.Context, ollama string, out string) error {

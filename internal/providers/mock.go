@@ -35,6 +35,13 @@ func (m *Mock) Model(string) string        { return "mock-" + m.name }
 func (m *Mock) Configured() bool           { return m.configured }
 func (m *Mock) Capabilities() Capabilities { return m.caps }
 
+// SetFallback replaces the fallback function safely while the mock is in use.
+func (m *Mock) SetFallback(f func(req Request) (string, error)) {
+	m.mu.Lock()
+	m.Fallback = f
+	m.mu.Unlock()
+}
+
 // SetConfigured toggles whether the router considers this provider.
 func (m *Mock) SetConfigured(v bool) { m.mu.Lock(); m.configured = v; m.mu.Unlock() }
 

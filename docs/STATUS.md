@@ -54,3 +54,39 @@ Snapshot: 2026-11-25. Everything listed as working was executed on this machine 
 3. Compute embeddings via Ollama (`embeddinggemma` is already installed here) into `embedding_metadata` for semantic memory search.
 4. LLM-planned browser steps for free-form instructions without quoted targets (currently only quoted `click "X"` / `type "v" into "F"` patterns are parsed deterministically).
 5. Subtree-scoped incremental observation using MutationObserver records.
+
+---
+
+# Phase 2 status (2026-11-26) — continuation report
+
+## Done (committed, tests passing: Go with -race, 26 Python, 43 Playwright)
+- **Browser intelligence**:
+  - Refs, region/table-row targeting, page type/state, dialogs, tables and menus.
+  - Tabs, history, native dialogs, gated uploads/downloads, select/read text, targeted extraction.
+  - OCR (macOS Vision) visual fallback, disconnect/reconnect, relevance-ranked compact observation, locator cache.
+  - Autonomous planner (`browser.autopilot`, `internal/agent/autopilot.go`): deterministic levels 1–4 before any model call, approval-gated irreversible steps, evidence-based completion.
+  - Real-browser integration tests: `tests/autopilot_integration_test.go`.
+- **Programming**:
+  - Egyptian/MSA normalization (`internal/planner/normalize.go`); 44/44 regression cases pass.
+  - Assertion introspection in the sandbox; independent spec-derived tests (`llm.tests`); code-vs-test diagnosis in `llm.fix`.
+- **Semantic memory** (`internal/semantic`, migration 003):
+  - Hybrid retrieval, trust levels, difference check.
+  - `docs/eval/MEMORY.md`: hybrid 100% top-1, 16/16 correct reuse, 0 wrong reuse. Tuned on that same 26-query set.
+- **Router**: model metadata, context/cost limits, measured success per task type, difficulty, enable/disable, no fan-out of invalid requests, probes, `OLLAMA_EXTRA_MODELS`.
+- **Long-running**:
+  - Deadlines, heartbeats, failure classes and recovery policy (`internal/agent/failures.go`).
+  - Disk hold with auto-resume, global pause/resume, bounded queue.
+  - Chaos test `tests/longrun_test.go`: 8/8 scenarios pass.
+- **API/dashboard**: `/insights`, `/resources`, `/pause`, `/resume`, provider enable/disable, browser disconnect/reconnect, semantic memory search; new dashboard panels.
+
+## Not finished
+1. **Live programming benchmark** (`go run ./cmd/apexeval programming`; set `APEX_EVAL_LABEL`, and `APEX_DISABLE_INDEPENDENT_TESTS=1` for the baseline run):
+   - It stalled on task 2: an Ollama HTTP call stayed pending while Ollama showed idle. The goroutine dump is at `internal/providers` postJSON → Ollama.
+   - Next: add a per-attempt `CallTimeout` (e.g. 150s) in the app's `RouterOptions`, then rerun both labels and `apexeval programming-report`.
+2. **Provider comparison**: not run yet. Command: `APEX_EVAL_OLLAMA_MODELS=llama3:latest,dolphin-mistral:latest go run ./cmd/apexeval providers`.
+3. **Live autopilot with Ollama**: integration tests use no LLM or a mock LLM; no live run yet.
+4. **Docs**:
+   - ARCHITECTURE/API/README do not describe Phase-2 features yet.
+   - The OpenAPI spec lacks the new endpoints.
+   - `make bench` after-numbers are in `docs/BENCHMARKS.md`; the baseline is in `docs/BENCHMARKS_BEFORE_PHASE2.md`. Complex-page observation went from 2.9 to 5.75 ms (richer output), and resolve stage improvements are in the server-side tables.
+5. **Not implemented**: multi-file workspace editing/test running (`code.project`) and vision-LLM screenshot analysis.

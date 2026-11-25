@@ -33,6 +33,22 @@ const dict = {
   awaiting: { en: 'Awaiting your approval', ar: 'بانتظار موافقتك' },
   errors: { en: 'Errors & recovery', ar: 'الأخطاء والاستعادة' },
   live: { en: 'live', ar: 'مباشر' },
+  pauseAll: { en: 'Pause all', ar: 'إيقاف الكل مؤقتاً' },
+  resumeAll: { en: 'Resume all', ar: 'استئناف الكل' },
+  disconnect: { en: 'Disconnect browser', ar: 'فصل المتصفح' },
+  reconnect: { en: 'Reconnect browser', ar: 'إعادة توصيل المتصفح' },
+  objective: { en: 'Objective', ar: 'الهدف' },
+  duration: { en: 'Duration', ar: 'المدة' },
+  retrieval: { en: 'Memory retrieval', ar: 'الاسترجاع من الذاكرة' },
+  trajectory: { en: 'Browser trajectory', ar: 'مسار المتصفح' },
+  resources: { en: 'Resources', ar: 'الموارد' },
+  insights: { en: 'Learning insights', ar: 'رؤى التعلم' },
+  history: { en: 'Task history', ar: 'سجل المهام' },
+  logs: { en: 'Live execution log', ar: 'سجل التنفيذ المباشر' },
+  semantic: { en: 'semantic', ar: 'دلالي' },
+  enable: { en: 'Enable', ar: 'تفعيل' },
+  disable: { en: 'Disable', ar: 'تعطيل' },
+  failures: { en: 'Recovery', ar: 'الاستعادة' },
 } as const;
 
 export type Key = keyof typeof dict;

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/apex-agent/apex/internal/agent"
@@ -39,6 +40,7 @@ type App struct {
 	Browser  *browser.Client
 	Server   *api.Server
 	Redactor *security.Redactor
+	minFree  atomic.Int64
 }
 
 // Options let tests inject providers/search.
@@ -142,7 +144,9 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	srv := &api.Server{Agent: ag, Store: store, Router: router, Tools: reg, Browser: bc, Metrics: m, Bus: bus, Log: log, Token: cfg.APIToken,
 		AllowedOrigins: cfg.AllowedOrigins, DashboardDir: cfg.DashboardDir, ChatWait: cfg.ChatWait, Started: time.Now(), Runtimes: cachedRuntimes(sandbox),
 		Retriever: retr, MinFreeDiskMB: cfg.MinFreeDiskMB}
-	return &App{Cfg: cfg, Log: log, Store: store, Router: router, Agent: ag, Tools: reg, Bus: bus, Metrics: m, Browser: bc, Server: srv, Redactor: red}, nil
+	ap := &App{Cfg: cfg, Log: log, Store: store, Router: router, Agent: ag, Tools: reg, Bus: bus, Metrics: m, Browser: bc, Server: srv, Redactor: red}
+	ap.minFree.Store(cfg.MinFreeDiskMB)
+	return ap, nil
 }
 
 func cachedRuntimes(sb *execution.Sandbox) func(ctx context.Context) (map[string]any, error) {
@@ -179,11 +183,15 @@ func (a *App) Start(ctx context.Context) error {
 	return a.Agent.Start(ctx)
 }
 
+// SetMinFreeDiskMB changes the disk-protection threshold at runtime (thread-safe).
+func (a *App) SetMinFreeDiskMB(mb int64) { a.minFree.Store(mb) }
+
 // CheckResources applies the disk-space policy once (also called by tests).
 func (a *App) CheckResources(ctx context.Context) {
 	free := a.Store.DiskFreeMB()
-	if free >= 0 && free < a.Cfg.MinFreeDiskMB {
-		a.Agent.Hold(fmt.Sprintf("low disk space (%d MB free, minimum %d MB)", free, a.Cfg.MinFreeDiskMB))
+	min := a.minFree.Load()
+	if free >= 0 && free < min {
+		a.Agent.Hold(fmt.Sprintf("low disk space (%d MB free, minimum %d MB)", free, min))
 	} else if free >= 0 {
 		a.Agent.ReleaseHold(ctx, "low disk space")
 	}

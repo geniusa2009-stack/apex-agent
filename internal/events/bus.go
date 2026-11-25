@@ -35,12 +35,12 @@ func (b *Bus) Publish(ev Event) {
 	if len(b.ring) > 200 {
 		b.ring = b.ring[len(b.ring)-200:]
 	}
-	subs := make([]chan Event, 0, len(b.subs))
-	for _, c := range b.subs {
-		subs = append(subs, c)
-	}
 	b.mu.Unlock()
-	for _, c := range subs {
+	// Send under the read lock: unsubscribe (which closes the channel) takes the write lock, so a send can never
+	// hit a closed channel. Sends are non-blocking, so holding the lock is cheap.
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, c := range b.subs {
 		select {
 		case c <- ev:
 		default:

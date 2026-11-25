@@ -3,7 +3,7 @@
 export type Task = {
   id: string; goal: string; lang: string; intent: string; state: string; state_reason: string;
   result: string; result_meta: Record<string, any>; checkpoint: Record<string, any>;
-  created_at: string; updated_at: string; completed_at?: string;
+  created_at: string; updated_at: string; completed_at?: string; heartbeat_at?: string; deadline_at?: string;
   steps?: Step[]; observations?: Observation[];
 };
 export type Step = { id: string; seq: number; tool: string; purpose: string; status: string; attempts: number; error: string; verification: any; args: any };

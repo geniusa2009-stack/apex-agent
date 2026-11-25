@@ -1,0 +1,164 @@
+// Phase-2 dashboard panels: task insight, autopilot trajectory, providers control, resources, insights, memory, history, logs.
+import { useState } from 'react';
+import { api } from './api.ts';
+import type { ApexEvent, Task } from './api.ts';
+import { t } from './i18n.ts';
+import type { Lang } from './i18n.ts';
+
+const fmtDur = (ms: number) => (ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
+
+export function TaskInsight({ lang, task, feed }: { lang: Lang; task: Task; feed: ApexEvent[] }) {
+  const cp = task.checkpoint ?? {};
+  const states: any[] = cp.states ?? [];
+  const steps: any[] = cp.plan?.steps ?? [];
+  const cur = cp.cursor ?? 0;
+  const end = task.completed_at ? new Date(task.completed_at).getTime() : Date.now();
+  const dur = end - new Date(task.created_at).getTime();
+  const llm: any[] = cp.llm ?? [];
+  const lastLLM = llm[llm.length - 1];
+  const retrieval = feed.find((e) => e.type === 'memory.retrieved' && e.task_id === task.id)?.data?.matches as any[] | undefined;
+  const failures = feed.filter((e) => e.type === 'task.failure' && e.task_id === task.id).slice(0, 6);
+  const hb = task.heartbeat_at ? Math.round((Date.now() - new Date(task.heartbeat_at).getTime()) / 1000) : null;
+  const auto = cp.outputs?.auto;
+  return (
+    <div className="insight">
+      <dl className="kv">
+        <dt>{t(lang, 'objective')}</dt><dd dir="auto">{cp.understanding?.objective || cp.understanding?.query || task.goal}</dd>
+        <dt>{t(lang, 'plan')}</dt><dd>{cp.plan?.strategy ?? '—'}</dd>
+        <dt>step</dt><dd>{steps[cur] ? `${cur + 1}/${steps.length} ${steps[cur].tool} — ${states[cur]?.status ?? ''}` : `${steps.length}/${steps.length}`}</dd>
+        <dt>{t(lang, 'provider')}</dt><dd>{lastLLM ? `${lastLLM.provider} / ${lastLLM.model}` : '—'}</dd>
+        <dt>{t(lang, 'duration')}</dt><dd>{fmtDur(dur)}{hb !== null && !task.completed_at ? ` · heartbeat ${hb}s ago` : ''}{task.deadline_at ? ` · deadline ${new Date(task.deadline_at).toLocaleTimeString()}` : ''}</dd>
+        {cp.understanding?.normalized && (<><dt>normalized</dt><dd className="small">{cp.understanding.normalized}</dd></>)}
+        {cp.repairs > 0 && (<><dt>repairs</dt><dd>{cp.repairs}</dd></>)}
+      </dl>
+      {retrieval && retrieval.length > 0 && (
+        <>
+          <h3>{t(lang, 'retrieval')}</h3>
+          <ul className="timeline">
+            {retrieval.map((m: any) => (
+              <li key={m.id}>
+                <span className={`badge ${m.reusable ? 'okc' : ''}`}>{m.match_type}</span> {m.score?.toFixed?.(2)} · {m.trust_level} · <span dir="auto">{m.input}</span>
+                {m.differences?.length > 0 && <div className="small badc">≠ {m.differences.join('; ')}</div>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {auto?.steps?.length > 0 && (
+        <>
+          <h3>{t(lang, 'trajectory')} <span className="muted small">· {auto.status} · LLM calls {auto.llm_calls}</span></h3>
+          <ol className="steps">
+            {auto.steps.map((s: any) => (
+              <li key={s.n} className={s.verified ? 'st-succeeded' : ''}>
+                <span className="icon">{s.verified ? '✓' : '·'}</span><span className="badge">{s.level}</span> {s.action} <span dir="auto">{s.target}</span> → <span className="small">{s.result}</span>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {failures.length > 0 && (
+        <>
+          <h3>{t(lang, 'failures')}</h3>
+          <ul className="timeline">{failures.map((f, i) => <li key={i} className="k-recovery">{f.data?.class} · {f.data?.tool} → {f.data?.decision}</li>)}</ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ProvidersPanel({ lang, data, reload }: { lang: Lang; data: any; reload: () => void }) {
+  const toggle = async (name: string, enable: boolean) => {
+    await api(`/providers/${encodeURIComponent(name)}/${enable ? 'enable' : 'disable'}`, { method: 'POST' }).catch(() => {});
+    reload();
+  };
+  return (
+    <table>
+      <tbody>
+        {(data?.providers ?? []).map((p: any) => (
+          <tr key={p.name}>
+            <td><strong>{p.name}</strong><div className="muted small">{p.model} · {p.capabilities?.cost_class ?? ''} · {p.capabilities?.speed_class ?? ''}</div></td>
+            <td>
+              {!p.configured ? <span className="muted">not configured</span> : !p.enabled ? <span className="muted">disabled</span> : p.operational ? <span className="okc">operational</span>
+                : p.available ? <span className="muted">untested</span> : <span className="badc">{p.circuit_reason || 'unavailable'}</span>}
+              {p.success_rate_by_task && <div className="small muted">{Object.entries(p.success_rate_by_task).map(([k, v]) => `${k} ${Math.round((v as number) * 100)}%`).join(' · ')}</div>}
+            </td>
+            <td className="num">{p.latency_ewma_ms ? `${Math.round(p.latency_ewma_ms)} ms` : ''}</td>
+            <td>{p.configured && <button className="ghost small" onClick={() => toggle(p.name, !p.enabled)}>{p.enabled ? t(lang, 'disable') : t(lang, 'enable')}</button>}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+export function ResourcesPanel({ data }: { data: any }) {
+  if (!data) return null;
+  return (
+    <dl className="kv">
+      <dt>disk free</dt><dd className={data.disk_ok ? 'okc' : 'badc'}>{data.disk_free_mb} MB (min {data.disk_min_free_mb})</dd>
+      <dt>database</dt><dd>{data.db_size_mb} MB{data.db_last_write_error ? ` · ${data.db_last_write_error}` : ''}</dd>
+      <dt>memory</dt><dd>heap {data.heap_mb} MB · sys {data.sys_mb} MB · {data.goroutines} goroutines</dd>
+      <dt>cpu</dt><dd>user {data.cpu_user_s?.toFixed?.(1)}s · sys {data.cpu_sys_s?.toFixed?.(1)}s</dd>
+      <dt>queue</dt><dd>{data.queue?.in_memory}/{data.queue?.capacity} · waiting {data.queue?.persisted_waiting} · running {data.running_tasks?.length ?? 0}</dd>
+      <dt>browser procs</dt><dd>{data.browser_processes}</dd>
+      {data.hold && (<><dt>hold</dt><dd className="badc">{data.hold}</dd></>)}
+    </dl>
+  );
+}
+
+export function InsightsPanel({ data }: { data: any }) {
+  if (!data) return null;
+  const rows = (k: string) => (data[k] ?? []) as any[];
+  return (
+    <div className="small">
+      {rows('trust_levels').length > 0 && <p>trust: {rows('trust_levels').map((r) => `${r.trust_level} ${r.n}`).join(' · ')}</p>}
+      {rows('browser_levels').length > 0 && <p>browser decisions: {rows('browser_levels').slice(0, 6).map((r) => `${r.level}/${r.action} ${Math.round(r.success_rate * 100)}%×${r.uses}`).join(' · ')}</p>}
+      {rows('repeated_errors').length > 0 && <p>repeated errors: {rows('repeated_errors').map((r) => `${r.error_signature}×${r.occurrences}`).join(' · ')}</p>}
+      {rows('failure_classes').length > 0 && <p>failures: {rows('failure_classes').map((r) => `${r.class} ${r.occurrences} (recovered ${Math.round(r.recovered_rate * 100)}%)`).join(' · ')}</p>}
+      {rows('slow_tools').length > 0 && <p>slowest tools: {rows('slow_tools').slice(0, 4).map((r) => `${r.tool} ${r.avg_ms}ms`).join(' · ')}</p>}
+      {rows('inaccurate_memories').length > 0 && <p className="badc">inaccurate memories: {rows('inaccurate_memories').map((r) => `#${r.id}`).join(', ')}</p>}
+    </div>
+  );
+}
+
+export function SemanticSearch({ lang }: { lang: Lang }) {
+  const [q, setQ] = useState('');
+  const [res, setRes] = useState<any[]>();
+  const go = async () => {
+    if (!q.trim()) return;
+    const r = await api<any>(`/memory/search?semantic=1&q=${encodeURIComponent(q)}`).catch(() => ({ matches: [] }));
+    setRes(r.matches ?? []);
+  };
+  return (
+    <>
+      <div className="row">
+        <input dir="auto" value={q} placeholder={`${t(lang, 'search')} (${t(lang, 'semantic')})`} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && go()} />
+        <button onClick={go}>⌕</button>
+      </div>
+      {res && (
+        <ul className="timeline">
+          {res.length === 0 && <li className="muted">—</li>}
+          {res.map((m) => (
+            <li key={m.solution.id}>
+              <span className={`badge ${m.reusable ? 'okc' : ''}`}>{m.match_type}</span> {m.score.toFixed(2)} · {m.solution.trust_level} · <span dir="auto">{m.solution.input_description}</span>
+              {m.differences?.length > 0 && <div className="badc">≠ {m.differences.join('; ')}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+export function LiveLog({ feed }: { feed: ApexEvent[] }) {
+  return (
+    <ul className="timeline feed">
+      {feed.slice(0, 40).map((e, i) => (
+        <li key={i} className={e.type === 'task.failure' ? 'k-recovery' : e.type.includes('error') ? 'k-error' : ''}>
+          <span className="stage">{new Date(e.at).toLocaleTimeString()}</span> <span className="stage">{e.type}</span>{' '}
+          <span dir="auto">{e.data?.summary ?? (e.type === 'autopilot.step' ? `${e.data?.level} ${e.data?.action} ${e.data?.target ?? ''} → ${e.data?.result}` : e.data?.tool ?? e.data?.state ?? e.data?.class ?? '')}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}

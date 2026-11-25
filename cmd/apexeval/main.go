@@ -23,6 +23,14 @@ func main() {
 	switch os.Args[1] {
 	case "memory":
 		err = runMemoryEval(ctx, envOr("OLLAMA_BASE_URL", "http://localhost:11434"), filepath.Join("docs", "eval", "MEMORY.md"))
+	case "programming":
+		label := envOr("APEX_EVAL_LABEL", "phase2")
+		err = runProgrammingEval(ctx, label, filepath.Join("docs", "eval", "programming-"+label+".json"))
+	case "providers":
+		err = runProviderEval(ctx, filepath.Join("docs", "eval", "PROVIDERS.md"))
+	case "programming-report":
+		files, _ := filepath.Glob(filepath.Join("docs", "eval", "programming-*.json"))
+		err = summarizeProgramming(files, filepath.Join("docs", "eval", "PROGRAMMING.md"))
 	default:
 		err = fmt.Errorf("unknown suite %q", os.Args[1])
 	}

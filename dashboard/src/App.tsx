@@ -4,6 +4,7 @@ import type { ApexEvent, Task } from './api.ts';
 import { t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 import { Markdown } from './md.tsx';
+import { InsightsPanel, LiveLog, ProvidersPanel, ResourcesPanel, SemanticSearch, TaskInsight } from './panels.tsx';
 
 const STATUS_ICON: Record<string, string> = {
   pending: '○', in_progress: '◐', succeeded: '●', failed: '✕', skipped: '–', awaiting_approval: '⏸', unknown_outcome: '?',
@@ -35,9 +36,11 @@ export default function App() {
   const [error, setError] = useState('');
   const [memQuery, setMemQuery] = useState('');
   const [memHits, setMemHits] = useState<any[]>();
-  const [health, reloadHealth] = usePoll<any>('/health', 4000);
-  const [providers] = usePoll<any>('/providers', 5000);
-  const [metrics] = usePoll<any>('/metrics', 5000);
+  const [health, reloadHealth] = usePoll<any>('/health', 10000);
+  const [providers, reloadProviders] = usePoll<any>('/providers', 15000);
+  const [resources] = usePoll<any>('/resources', 10000);
+  const [insights] = usePoll<any>('/insights', 20000);
+  const [metrics] = usePoll<any>('/metrics', 15000);
   const [execs, reloadExecs] = usePoll<any>(`/tool-executions?limit=40${selected ? `&task_id=${selected}` : ''}`, 6000, [selected]);
   const [solutions, reloadSolutions] = usePoll<any>('/memory/solutions?limit=15', 8000);
   const selectedRef = useRef<string | undefined>(undefined);
@@ -67,7 +70,7 @@ export default function App() {
     let pending = false;
     return connectEvents(
       (ev) => {
-        setFeed((f) => [ev, ...f].slice(0, 60));
+        setFeed((f) => [ev, ...f].slice(0, 150));
         if (pending) return;
         pending = true;
         requestAnimationFrame(() => {
@@ -109,6 +112,11 @@ export default function App() {
     } catch (e: any) {
       setError(e.message);
     }
+  };
+
+  const post = async (path: string) => {
+    await api(path, { method: 'POST' }).catch((e) => setError(e.message));
+    reloadHealth();
   };
 
   const globalStop = async () => {
@@ -157,6 +165,16 @@ export default function App() {
         </div>
         <div className="spacer" />
         <button className="ghost" onClick={() => setLang(lang === 'en' ? 'ar' : 'en')}>{lang === 'en' ? 'العربية' : 'English'}</button>
+        {health?.hold ? (
+          <button className="primary" onClick={() => post('/resume')} title={health.hold}>{t(lang, 'resumeAll')}</button>
+        ) : (
+          <button onClick={() => post('/pause')}>{t(lang, 'pauseAll')}</button>
+        )}
+        {health?.browser?.detached ? (
+          <button onClick={() => post('/browser/reconnect')}>{t(lang, 'reconnect')}</button>
+        ) : (
+          <button className="ghost" onClick={() => post('/browser/disconnect')}>{t(lang, 'disconnect')}</button>
+        )}
         <button className={health?.global_stop ? 'primary' : 'danger'} onClick={globalStop}>
           {health?.global_stop ? t(lang, 'release') : t(lang, 'stopAll')}
         </button>
@@ -195,6 +213,7 @@ export default function App() {
                 <span className="muted">{task.intent}</span>
               </div>
               {task.state_reason && <p className="reason" dir="auto">{task.state_reason}</p>}
+              <TaskInsight lang={lang} task={task} feed={feed} />
               {awaiting && <div className="approval">⚠️ {t(lang, 'awaiting')}: {task.state_reason.replace('awaiting approval: ', '')}</div>}
               <div className="controls">
                 <button onClick={() => control('pause')} disabled={!['running', 'queued', 'resuming'].includes(task.state)}>{t(lang, 'pause')}</button>
@@ -250,20 +269,12 @@ export default function App() {
             <dt>last ms</dt><dd>{b.last_action_ms ?? '—'}</dd>
             <dt>recoveries</dt><dd>{b.recoveries ?? 0}</dd>
             <dt>last error</dt><dd className="wrap">{b.last_error ?? '—'}</dd>
+            {b.tabs?.length > 1 && (<><dt>tabs</dt><dd className="wrap">{b.tabs.map((tb: any) => `${tb.active ? '▶ ' : ''}${tb.title || tb.url}`).join(' | ')}</dd></>)}
           </dl>
           <h2>{t(lang, 'providers')}</h2>
-          <table>
-            <tbody>
-              {(providers?.providers ?? []).map((p: any) => (
-                <tr key={p.name}>
-                  <td><strong>{p.name}</strong><div className="muted small">{p.model}</div></td>
-                  <td>{!p.configured ? <span className="muted">not configured</span> : p.available ? <span className="okc">available</span> : <span className="badc">{p.circuit_reason || 'unavailable'}</span>}</td>
-                  <td className="num">{p.latency_ewma_ms ? `${Math.round(p.latency_ewma_ms)} ms` : ''}</td>
-                  <td className="num small">{p.successes}✓ {p.failures}✕</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ProvidersPanel lang={lang} data={providers} reload={reloadProviders} />
+          <h2>{t(lang, 'resources')}</h2>
+          <ResourcesPanel data={resources} />
         </section>
 
         <section className="card">
@@ -304,7 +315,7 @@ export default function App() {
           <ul className="sols">
             {(solutions?.solutions ?? []).map((s: any) => (
               <li key={s.id} className={s.invalidated ? 'inv' : ''}>
-                <span className={`badge ${s.verified ? 'okc' : 'badc'}`}>{s.verified ? t(lang, 'verified') : t(lang, 'unverified')}</span>
+                <span className={`badge ${s.verified ? 'okc' : 'badc'}`}>{s.trust_level ?? (s.verified ? t(lang, 'verified') : t(lang, 'unverified'))}</span>
                 <code>{s.category}</code> <span dir="auto">{s.input_description.slice(0, 80)}</span>
                 <span className="actions">
                   {!s.invalidated && <button className="ghost small" onClick={() => patchSolution(s.id, { invalidated: true })}>{t(lang, 'invalidate')}</button>}
@@ -313,10 +324,11 @@ export default function App() {
               </li>
             ))}
           </ul>
-          <h3>{t(lang, 'live')}</h3>
-          <ul className="timeline feed">
-            {feed.slice(0, 25).map((e, i) => <li key={i}><span className="stage">{e.type}</span> {e.data?.summary ?? e.data?.tool ?? e.data?.state ?? ''}</li>)}
-          </ul>
+          <SemanticSearch lang={lang} />
+          <h3>{t(lang, 'insights')}</h3>
+          <InsightsPanel data={insights} />
+          <h3>{t(lang, 'logs')}</h3>
+          <LiveLog feed={feed} />
         </section>
       </main>
     </div>

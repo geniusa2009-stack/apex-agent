@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 )
@@ -33,6 +34,9 @@ type Plan struct {
 	Summary  string     `json:"summary"` // concise decision summary (no hidden reasoning)
 	Steps    []PlanStep `json:"steps"`
 }
+
+// IndependentTests enables the spec-derived independent test stage (disable only for A/B evaluation).
+var IndependentTests = os.Getenv("APEX_DISABLE_INDEPENDENT_TESTS") != "1"
 
 // runnable languages can be executed in the sandbox.
 var runnable = map[string]bool{"python": true, "javascript": true, "typescript": true, "bash": true, "c": true, "cpp": true, "go": true, "dart": true, "sql": true}
@@ -70,7 +74,7 @@ func Build(u *Understanding) *Plan {
 			Purpose: "generate code with self-tests", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "code"}}})
 		if runnable[lang] {
 			add(PlanStep{Ref: "run", Tool: "code.run", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: "run the program's self-tests", Verify: Verify{Kind: "exit_zero"}})
-			if lang == "python" || lang == "javascript" {
+			if (lang == "python" || lang == "javascript") && IndependentTests {
 				// Independent edge-case tests written from the specification + signatures only (not the implementation).
 				add(PlanStep{Ref: "gen", Tool: "llm.tests", Args: map[string]any{"language": lang, "request": u.Query, "normalized": u.Normalized}, From: map[string]string{"code": "gen.code", "from_memory": "gen.from_memory", "match_type": "gen.match_type"},
 					Purpose: "write independent edge/boundary/negative tests from the specification", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "tests"}}, Optional: true})

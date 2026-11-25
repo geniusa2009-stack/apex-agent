@@ -22,7 +22,7 @@ func TestLongRunningChaos(t *testing.T) {
 		providers.MockStep{Err: outage}, providers.MockStep{Err: outage}, // provider outage: 2 failed calls (router retries once)
 		providers.MockStep{Text: codeReply("python", fixed)},
 	)
-	llm.Fallback = func(req providers.Request) (string, error) { return codeReply("python", fixed), nil }
+	llm.SetFallback(func(req providers.Request) (string, error) { return codeReply("python", fixed), nil })
 	e := newEnv(t, envOpts{providers: []providers.Provider{llm}, dbPath: db})
 	type result struct {
 		name, state, note string
@@ -57,14 +57,14 @@ func TestLongRunningChaos(t *testing.T) {
 	run("4 SQLite write failures → write retries", "run this:\n```python\nprint(42)\n```", func() { e.app.Store.InjectWriteFailures(3) }, completed)
 
 	// 5 low disk: hold engages, new work waits, resumes automatically when space recovers.
-	e.app.Cfg.MinFreeDiskMB = 1 << 40
+	e.app.SetMinFreeDiskMB(1 << 40)
 	e.app.CheckResources(e.ctx)
 	held := e.submit("run this:\n```python\nprint('held')\n```")
 	time.Sleep(300 * time.Millisecond)
 	if got, _ := e.app.Store.GetTask(e.ctx, held.ID); got.State != memory.StateQueued {
 		t.Errorf("task started during a low-disk hold: %s", got.State)
 	}
-	e.app.Cfg.MinFreeDiskMB = 1
+	e.app.SetMinFreeDiskMB(1)
 	e.app.CheckResources(e.ctx)
 	heldDone := e.wait(held.ID, 30*time.Second)
 	results = append(results, result{"5 disk exhaustion → hold, auto-resume", heldDone.State, map[bool]string{true: "held, then completed", false: "FAIL"}[heldDone.State == memory.StateCompleted], 0})
@@ -88,7 +88,7 @@ func TestLongRunningChaos(t *testing.T) {
 		t.Error(note)
 	}
 	results = append(results, result{"6 deadline + task independence", lateT.State + "/" + otherT.State, note, 0})
-	llm.Fallback = func(req providers.Request) (string, error) { return codeReply("python", fixed), nil }
+	llm.SetFallback(func(req providers.Request) (string, error) { return codeReply("python", fixed), nil })
 
 	// 7 service restart mid-task: resumes from checkpoint.
 	llm.Fallback = func(req providers.Request) (string, error) {
