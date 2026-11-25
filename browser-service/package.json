@@ -1,0 +1,24 @@
+{
+  "name": "apex-browser-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "APEX persistent Playwright browser operator (localhost HTTP API)",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "lab": "node lab/server.ts",
+    "test": "node --test --test-concurrency=1 --test-timeout=180000 test/*.test.ts",
+    "bench": "node test/bench.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright": "1.65.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "codemirror": "5.65.21",
+    "monaco-editor": "0.52.2",
+    "typescript": "5.9.3"
+  }
+}
