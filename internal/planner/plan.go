@@ -66,10 +66,17 @@ func Build(u *Understanding) *Plan {
 		p.Strategy = "generate-test-repair"
 		p.Summary = fmt.Sprintf("Check memory for a verified %s solution; otherwise generate code, validate, run self-tests in the sandbox, repair on failure (bounded).", lang)
 		add(PlanStep{Ref: "mem", Tool: "memory.lookup", Args: map[string]any{"category": lang, "input": u.Query}, Purpose: "reuse verified solution if one exists", Verify: Verify{Kind: "none"}})
-		add(PlanStep{Ref: "gen", Tool: "llm.code", Args: map[string]any{"language": lang, "request": u.Query}, From: map[string]string{"memory": "mem.match"},
+		add(PlanStep{Ref: "gen", Tool: "llm.code", Args: map[string]any{"language": lang, "request": u.Query, "normalized": u.Normalized}, From: map[string]string{"memory": "mem.match"},
 			Purpose: "generate code with self-tests", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "code"}}})
 		if runnable[lang] {
-			add(PlanStep{Ref: "run", Tool: "code.run", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: "test generated code", Verify: Verify{Kind: "exit_zero"}})
+			add(PlanStep{Ref: "run", Tool: "code.run", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: "run the program's self-tests", Verify: Verify{Kind: "exit_zero"}})
+			if lang == "python" || lang == "javascript" {
+				// Independent edge-case tests written from the specification + signatures only (not the implementation).
+				add(PlanStep{Ref: "gen", Tool: "llm.tests", Args: map[string]any{"language": lang, "request": u.Query, "normalized": u.Normalized}, From: map[string]string{"code": "gen.code", "from_memory": "gen.from_memory"},
+					Purpose: "write independent edge/boundary/negative tests from the specification", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "tests"}}, Optional: true})
+				add(PlanStep{Ref: "run_ind", Tool: "code.run", Args: map[string]any{"language": lang, "require_append": true}, From: map[string]string{"code": "gen.code", "append": "gen.tests"},
+					Purpose: "run independent tests against the program", Verify: Verify{Kind: "exit_zero"}, Optional: true})
+			}
 		} else {
 			add(PlanStep{Ref: "val", Tool: "code.validate", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: "validate generated code", Verify: Verify{Kind: "valid"}})
 		}
@@ -98,8 +105,12 @@ func Build(u *Understanding) *Plan {
 		}
 		add(PlanStep{Ref: "gen", Tool: "llm.answer", Args: map[string]any{"mode": nz(u.SubType, "explain"), "request": u.Query, "code": u.Code, "language": lang},
 			From: map[string]string{"validation": "val.validation"}, Purpose: "analyse code", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "text"}}})
-		if u.SubType == "tests" && runnable[lang] && u.Code != "" {
-			add(PlanStep{Ref: "run", Tool: "code.run", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: "run the generated tests", Verify: Verify{Kind: "exit_zero"}, Optional: true})
+		if (u.SubType == "tests" || u.SubType == "refactor" || u.SubType == "performance") && runnable[lang] && u.Code != "" {
+			purpose := "run the generated tests"
+			if u.SubType != "tests" {
+				purpose = "verify unchanged behaviour (differential test against the original) and measure"
+			}
+			add(PlanStep{Ref: "run", Tool: "code.run", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: purpose, Verify: Verify{Kind: "exit_zero"}, Optional: true})
 		}
 		add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "analysis"}, Purpose: "deliver analysis", Verify: Verify{Kind: "answer"}})
 

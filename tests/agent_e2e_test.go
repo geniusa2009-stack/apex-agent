@@ -54,16 +54,16 @@ func TestCodeGenerateRepairVerifyAndMemoryReuse(t *testing.T) {
 	if cp := checkpoint(task); cp["repairs"].(float64) != 1 {
 		t.Fatalf("expected exactly one repair, got %v", cp["repairs"])
 	}
-	if llm.CallCount() != 2 {
-		t.Fatalf("expected 2 LLM calls (generate + fix), got %d", llm.CallCount())
+	if llm.CallCount() != 3 {
+		t.Fatalf("expected 3 LLM calls (generate + fix + independent tests), got %d", llm.CallCount())
 	}
 	// The fix prompt must contain the REAL sandbox error output.
 	if !strings.Contains(llm.Calls[1].Messages[0].Content, "AssertionError") {
 		t.Fatal("repair prompt did not include the actual execution error")
 	}
 	steps, _ := e.app.Store.ListSteps(e.ctx, task.ID)
-	if len(steps) != 6 { // 4 planned + 2 inserted repair steps, all persisted with renumbered seq
-		t.Fatalf("expected 6 persisted steps after repair insertion, got %d", len(steps))
+	if len(steps) != 8 { // 6 planned + 2 inserted repair steps, all persisted with renumbered seq
+		t.Fatalf("expected 8 persisted steps after repair insertion, got %d", len(steps))
 	}
 	for i, st := range steps {
 		if st.Seq != i {
@@ -80,7 +80,7 @@ func TestCodeGenerateRepairVerifyAndMemoryReuse(t *testing.T) {
 	if again.State != memory.StateCompleted || !strings.Contains(again.Result, "♻️") || !strings.Contains(again.Result, "✅ **Tested:**") {
 		t.Fatalf("expected revalidated memory reuse:\n%s", again.Result)
 	}
-	if llm.CallCount() != 2 {
+	if llm.CallCount() != 3 {
 		t.Fatalf("memory reuse must not call the model; calls=%d", llm.CallCount())
 	}
 }
@@ -166,7 +166,7 @@ func TestPauseAndResume(t *testing.T) {
 	if done.State != memory.StateCompleted {
 		t.Fatalf("resume failed: %s %s", done.State, done.StateReason)
 	}
-	if llm.CallCount() != 1 {
+	if llm.CallCount() != 2 { // llm.code + llm.tests, each exactly once
 		t.Fatalf("resume must continue from the checkpoint, not restart (LLM calls=%d)", llm.CallCount())
 	}
 }
@@ -426,5 +426,34 @@ func TestWorkspaceFileTools(t *testing.T) {
 	}
 	if _, err := e.app.Tools.Execute(e.ctx, "fs.read", &tools.Call{Args: map[string]any{"path": "/etc/hosts"}}); err == nil {
 		t.Fatal("reads outside the workspace must be denied")
+	}
+}
+
+func TestIndependentTestsCatchWrongExpectationAndFixTheTest(t *testing.T) {
+	good := "def reverse_text(s):\n    return s[::-1]\n\nif __name__ == \"__main__\":\n    assert reverse_text(\"abc\") == \"cba\"\n    print(\"self-test ok\")"
+	wrongTests := "assert reverse_text(\"\") == \"\"\nassert reverse_text(\"مرحبا\") == \"باهرم\", \"arabic\"\nprint(\"independent tests passed\")"
+	fixedTests := "assert reverse_text(\"\") == \"\"\nassert reverse_text(\"مرحبا\") == \"ابحرم\", \"arabic\"\nprint(\"independent tests passed\")"
+	llm := coder(
+		providers.MockStep{Text: codeReply("python", good)},
+		providers.MockStep{Text: codeReply("python", wrongTests)},
+		providers.MockStep{Text: "Diagnosis: test_bug\nReversing مرحبا gives ابحرم.\n" + codeReply("python", good) + "\n" + codeReply("python", fixedTests)},
+	)
+	e := newEnv(t, envOpts{providers: []providers.Provider{llm}})
+	task := e.wait(e.submit("اعمل دالة بايثون اسمها reverse_text تعكس النص").ID, 60*time.Second)
+	if task.State != memory.StateCompleted {
+		t.Fatalf("state=%s %s\n%s", task.State, task.StateReason, task.Result)
+	}
+	if !strings.Contains(llm.Calls[2].Messages[0].Content, "left='ابحرم' right='باهرم'") {
+		t.Fatalf("repair prompt must contain the actual failing values:\n%s", llm.Calls[2].Messages[0].Content)
+	}
+	if !strings.Contains(task.Result, "مستقلة") && !strings.Contains(task.Result, "independent") {
+		t.Fatalf("answer should report the independent tests:\n%s", task.Result)
+	}
+	sols, _ := e.app.Store.ListSolutions(e.ctx, 5)
+	if len(sols) != 1 || !sols[0].Verified || sols[0].Solution != good {
+		t.Fatalf("the unchanged correct code must be stored as verified: %+v", sols)
+	}
+	if !strings.Contains(string(sols[0].Evidence), `"independent_tests":true`) {
+		t.Fatalf("evidence must record independent tests: %s", sols[0].Evidence)
 	}
 }

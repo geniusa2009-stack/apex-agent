@@ -65,7 +65,7 @@ func tools(p *Plan) string {
 
 func TestPlanToolSelection(t *testing.T) {
 	cases := map[string]string{
-		"Write a Python function that reverses a string":          "memory.lookup,llm.code,code.run,answer.compose",
+		"Write a Python function that reverses a string":          "memory.lookup,llm.code,code.run,llm.tests,code.run,answer.compose",
 		"write an html page with a title":                         "memory.lookup,llm.code,code.validate,answer.compose",
 		"run this:\n```python\nprint(1)\n```":                     "code.validate,code.run,answer.compose",
 		"search for python asyncio TaskGroup documentation":       "memory.search,research.gather,llm.summarize,answer.compose",

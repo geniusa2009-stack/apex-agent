@@ -622,8 +622,21 @@ func (a *Agent) repairFor(cp *Checkpoint, step planner.PlanStep, act ActOutput, 
 	}
 	u := cp.Understanding
 	switch {
+	case step.Tool == "code.run" && step.Ref == "run_ind":
+		if u == nil || u.Intent != planner.IntentCodeGenerate || act.Err != nil {
+			// Only a program that actually ran and failed is repaired; tool errors (e.g. no tests to append) are not.
+			return nil, ""
+		}
+		lang, _ := step.Args["language"].(string)
+		fix := planner.PlanStep{Ref: "gen", Tool: "llm.fix", Args: map[string]any{"language": lang, "request": u.Query, "attempt": float64(cp.Repairs + 1)},
+			From:    map[string]string{"code": "gen.code", "tests": "gen.tests", "run_result": "run_ind.run"},
+			Purpose: fmt.Sprintf("repair %d: decide code bug vs test bug against the request, then fix", cp.Repairs+1),
+			Verify:  planner.Verify{Kind: "non_empty", Params: map[string]any{"key": "code"}}}
+		check := step
+		check.Purpose = fmt.Sprintf("re-run independent tests after repair %d", cp.Repairs+1)
+		return []planner.PlanStep{fix, check}, "independent tests failed; diagnosing against the original request using the actual failing values"
 	case (step.Tool == "code.run" && step.Ref == "run") || (step.Tool == "code.validate" && step.Ref == "val" && step.From["code"] != ""):
-		if u == nil || (u.Intent != planner.IntentCodeGenerate && u.Intent != planner.IntentCodeDebug) {
+		if u == nil || (u.Intent != planner.IntentCodeGenerate && u.Intent != planner.IntentCodeDebug) || act.Err != nil {
 			return nil, ""
 		}
 		lang, _ := step.Args["language"].(string)
@@ -718,6 +731,11 @@ func (a *Agent) storeMemory(ctx context.Context, t *memory.Task, cp *Checkpoint,
 		}
 		run, _ := cp.Outputs["run"]["run"].(map[string]any)
 		ranCode, _ := cp.Outputs["run"]["_code_hash"].(string)
+		independent := false
+		if ri, ok := cp.Outputs["run_ind"]["run"].(map[string]any); ok && cp.Outputs["run_ind"]["_code_hash"] == hashCode(code) {
+			// The final code also passed the independent (spec-derived) tests: strongest local evidence.
+			run, ranCode, independent = ri, hashCode(code), ri["ok"] == true
+		}
 		verified := false
 		if ok, _ := run["ok"].(bool); ok && ranCode == hashCode(code) {
 			verified = true
@@ -730,7 +748,7 @@ func (a *Agent) storeMemory(ctx context.Context, t *memory.Task, cp *Checkpoint,
 		if u.Intent == planner.IntentCodeDebug {
 			input = u.Query + "\n" + u.Code
 		}
-		ev := map[string]any{"verified": verified}
+		ev := map[string]any{"verified": verified, "independent_tests": independent}
 		ctxInfo := map[string]any{}
 		if run != nil {
 			ev["exit_code"], ev["stdout"], ev["sandbox"], ev["duration_ms"] = run["exit_code"], truncate(fmt.Sprint(run["stdout"]), 2000), run["sandbox"], run["duration_ms"]

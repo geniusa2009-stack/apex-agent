@@ -51,6 +51,7 @@ type Understanding struct {
 	Outcome      string          `json:"outcome"`
 	Constraints  []string        `json:"constraints,omitempty"`
 	Actions      []BrowserAction `json:"actions,omitempty"`
+	Normalized   string          `json:"normalized,omitempty"` // English gloss of Arabic programming vocabulary (original text kept)
 	Objective    string          `json:"objective,omitempty"`
 	Autonomous   bool            `json:"autonomous,omitempty"`
 	StartCurrent bool            `json:"start_current,omitempty"`
@@ -75,19 +76,19 @@ type kw struct {
 // Keyword table (English + Arabic). Order matters: first match wins for ties.
 var keywordTable = []kw{
 	{IntentCodeDebug, "", []string{"debug", "fix", "bug", "doesn't work", "does not work", "not working", "traceback", "stack trace", "why does", "error", "exception", "crash",
-		"أصلح", "اصلح", "صحح", "خطأ", "خطا", "مشكلة", "لا يعمل", "لماذا يفشل", "تتبع"}},
+		"أصلح", "اصلح", "صحح", "خطأ", "خطا", "مشكلة", "لا يعمل", "لماذا يفشل", "تتبع", "memory leak", "leak", "صلح", "صلحه", "صلحلي", "ايرور", "إيرور", "بيطلع", "مش شغال", "بيضرب", "غلط", "تسريب"}},
 	{IntentCodeRun, "", []string{"run this", "run the", "execute", "run it", "what does this print", "what is the output", "output of",
-		"شغل", "شغّل", "نفذ", "نفّذ", "ما ناتج", "ما مخرجات"}},
+		"شغل", "شغّل", "نفذ", "نفّذ", "ما ناتج", "ما مخرجات", "شغله", "جرب الكود", "نفذه", "بيطبع ايه"}},
 	{IntentCodeValidate, "", []string{"validate", "check syntax", "syntax check", "is this valid", "lint",
 		"تحقق من", "صحة الكود", "افحص"}},
-	{IntentCodeExplain, "tests", []string{"unit test", "unit tests", "write tests", "test cases", "اختبارات", "اختبار وحدة"}},
-	{IntentCodeExplain, "refactor", []string{"refactor", "clean up", "improve this code", "أعد هيكلة", "اعد هيكلة", "حسّن الكود", "حسن الكود"}},
-	{IntentCodeExplain, "performance", []string{"performance", "optimize", "optimise", "complexity", "big o", "faster", "الأداء", "اداء", "تحسين", "أسرع", "التعقيد"}},
+	{IntentCodeExplain, "tests", []string{"unit test", "unit tests", "write tests", "test cases", "اختبارات", "اختبار وحدة", "تيست", "تستات", "generate tests"}},
+	{IntentCodeExplain, "refactor", []string{"refactor", "clean up", "improve this code", "أعد هيكلة", "اعد هيكلة", "حسّن الكود", "حسن الكود", "نضف الكود", "نظف الكود", "رتب الكود"}},
+	{IntentCodeExplain, "performance", []string{"performance", "optimize", "optimise", "complexity", "big o", "faster", "الأداء", "اداء", "أداء", "حسن أداء", "حسن اداء", "تحسين", "أسرع", "التعقيد", "slow", "بطيء", "بطيئة", "بطيئه", "بطئ", "اسرع", "سرع"}},
 	{IntentCodeExplain, "compare", []string{"compare", "versus", " vs ", "difference between", "قارن", "الفرق بين", "مقارنة"}},
 	{IntentCodeExplain, "review", []string{"review", "راجع", "مراجعة"}},
-	{IntentCodeExplain, "explain", []string{"explain", "what does this", "how does this", "walk me through", "اشرح", "وضح", "ماذا يفعل", "كيف يعمل"}},
+	{IntentCodeExplain, "explain", []string{"explain", "what does this", "how does this", "walk me through", "اشرح", "وضح", "ماذا يفعل", "كيف يعمل", "اشرحلي", "فهمني", "بيعمل ايه", "يعني ايه"}},
 	{IntentCodeGenerate, "", []string{"write a", "write me", "write code", "implement", "create a function", "create a program", "generate", "build a", "code for", "function that", "program that", "script that",
-		"اكتب", "أنشئ", "انشئ", "برمج", "دالة", "برنامج", "سكربت", "كود ل"}},
+		"اكتب", "أنشئ", "انشئ", "برمج", "دالة", "برنامج", "سكربت", "كود ل", "اكتبلي", "اعملي", "اعمل دالة", "اعمل كود", "اعمل برنامج", "عايز كود", "عاوز كود", "محتاج كود", "ابنيلي", "write code", "create an", "make a function"}},
 	{IntentResearch, "", []string{" search for", " search the", "search online", "web search", " research ", "research:", "look up", "find information", "latest", "documentation for", "docs for", "what's new", "release notes", "according to",
 		"ابحث", "بحث عن", "معلومات عن", "آخر", "أحدث", "التوثيق", "وثائق"}},
 	{IntentMemory, "", []string{"what do you remember", "from memory", "have you solved", "previous solution", "in your memory",
@@ -130,11 +131,46 @@ func DetectLang(s string) string {
 
 func containsAny(hay string, needles []string) (string, bool) {
 	for _, n := range needles {
-		if strings.Contains(hay, n) {
+		if containsWord(hay, n) {
 			return n, true
 		}
 	}
 	return "", false
+}
+
+// containsWord matches short ASCII needles only at word boundaries ("ts" must not match "counts").
+func containsWord(hay, n string) bool {
+	if n == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(n)
+	ascii := true
+	for _, r := range trimmed {
+		if r > 127 {
+			ascii = false
+			break
+		}
+	}
+	if !ascii || len(trimmed) > 4 || trimmed != n {
+		return strings.Contains(hay, n)
+	}
+	for i := 0; ; {
+		j := strings.Index(hay[i:], n)
+		if j < 0 {
+			return false
+		}
+		k := i + j
+		before := k == 0 || !isWordByte(hay[k-1])
+		after := k+len(n) >= len(hay) || !isWordByte(hay[k+len(n)])
+		if before && after {
+			return true
+		}
+		i = k + 1
+	}
+}
+
+func isWordByte(b byte) bool {
+	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }
 
 // GuessLanguage infers a programming language from a fence tag, words, or code shape.
@@ -255,7 +291,8 @@ func Understand(text string) *Understanding {
 		u.Language = GuessLanguage("", prose, u.Code)
 	}
 	u.URLs = urlRe.FindAllString(text, -1)
-	lp := " " + strings.ToLower(prose) + " "
+	u.Normalized = NormalizeIntent(prose)
+	lp := " " + StripDiacritics(strings.ToLower(prose)) + " " + u.Normalized + " "
 	if traceRe.MatchString(prose) {
 		u.ErrorText = prose
 	}

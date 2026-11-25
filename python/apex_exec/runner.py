@@ -77,7 +77,10 @@ def run(language: str, code: str, stdin: str = "", timeout_s: float = 10.0, memo
         extra_writable: list[str] = []
         env_extra: dict = {}
         if language == "python":
-            src, argv = "main.py", [sys.executable, "-I", "main.py"]
+            # Assertion introspection: failing `assert a == b` reports the actual operand values.
+            import shutil as _sh
+            _sh.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assert_bootstrap.py"), os.path.join(d, "_apex_bootstrap.py"))
+            src, argv = "main.py", [sys.executable, "-I", "_apex_bootstrap.py", "main.py"]
         elif language == "javascript":
             src, argv = "main.js", ["node", "main.js"]
         elif language == "typescript":

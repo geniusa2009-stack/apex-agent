@@ -31,6 +31,54 @@ func ExtractCode(text string) (code, lang, prose string) {
 	return
 }
 
+var langGuidance = map[string]string{
+	"python":     "Python: plain `assert` statements in an `if __name__ == \"__main__\":` block.",
+	"javascript": "JavaScript (Node, CommonJS): use `const assert = require('node:assert')`; no npm packages.",
+	"typescript": "TypeScript (run with Node type stripping): only erasable syntax (no enums/namespaces); use `import assert from 'node:assert'`.",
+	"go":         "Go: `package main` with `func main()` running the checks and calling os.Exit(1) on failure; for HTTP servers test handlers with net/http/httptest.NewRecorder (no sockets: the sandbox has no network).",
+	"c":          "C: use <assert.h>; main() returns 0 on success.",
+	"cpp":        "C++17: use <cassert>; main() returns 0 on success.",
+	"bash":       "Bash: check results with [ ] / test and `exit 1` on failure; no network or package installs.",
+	"sql":        "SQL (SQLite): create the tables and sample rows, then SELECT the results the request asks for.",
+	"dart":       "Dart: void main() with checks that throw on failure; no packages.",
+}
+
+var diagRe = regexp.MustCompile(`(?i)diagnosis:\s*(code_bug|test_bug|both)`)
+
+func diagnosisOf(text string) string {
+	if m := diagRe.FindStringSubmatch(text); m != nil {
+		return strings.ToLower(m[1])
+	}
+	return "unknown"
+}
+
+var pySig = regexp.MustCompile(`(?m)^def (\w+)\(([^)]*)\)`)
+var jsSig = regexp.MustCompile(`(?m)^(?:export )?(?:async )?function (\w+)\s*\(([^)]*)\)|^(?:export )?const (\w+)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>`)
+
+// signatures returns top-level function signatures (names + parameters only, never bodies).
+func signatures(lang, code string) []string {
+	var out []string
+	switch lang {
+	case "python":
+		for _, m := range pySig.FindAllStringSubmatch(code, -1) {
+			if !strings.HasPrefix(m[1], "_") && m[1] != "main" {
+				out = append(out, fmt.Sprintf("def %s(%s)", m[1], m[2]))
+			}
+		}
+	case "javascript":
+		for _, m := range jsSig.FindAllStringSubmatch(code, -1) {
+			name, params := m[1], m[2]
+			if name == "" {
+				name, params = m[3], m[4]
+			}
+			if name != "" && name != "main" {
+				out = append(out, fmt.Sprintf("function %s(%s)", name, params))
+			}
+		}
+	}
+	return out
+}
+
 func langName(lang string) string {
 	if lang == "ar" {
 		return "Arabic"
@@ -108,7 +156,7 @@ func (a *Agent) registerAgentTools() {
 		}})
 
 	r.Register(&tools.Tool{Name: "llm.code", Description: "Generate a complete program with self-tests (or reuse a verified memory match).",
-		Input:  tools.Obj([]string{"language", "request"}, map[string]*tools.Schema{"language": tools.Str("", 40), "request": tools.Str("", 20000), "memory": tools.Any(""), "strict_format": tools.Bool("")}),
+		Input:  tools.Obj([]string{"language", "request"}, map[string]*tools.Schema{"language": tools.Str("", 40), "request": tools.Str("", 20000), "memory": tools.Any(""), "strict_format": tools.Bool(""), "normalized": tools.Str("", 2000)}),
 		Output: codeOut, Timeout: 3 * time.Minute, Permission: security.PermCompute, Idempotent: true,
 		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
 			lang := s(c.Args, "language")
@@ -123,7 +171,11 @@ func (a *Agent) registerAgentTools() {
 			fmt.Fprintf(&sb, "Write a complete, runnable %s program for the request below.\n", lang)
 			sb.WriteString("Requirements:\n- Standard library only; no network access; do not read stdin unless the request says so.\n")
 			sb.WriteString("- Include a small self-test in the program's entry point (assertions or checks) that exercises the solution and prints the results, so running the program verifies it. The program must exit with status 0 when the tests pass.\n")
-			sb.WriteString("- First write one line `Requirement: <precise restatement of the request in English>` so the intent is unambiguous (the request may be in Arabic).\n")
+			sb.WriteString("- First write `Requirements:` as 2-5 short bullets in English: the precise behaviour, inputs/outputs, and the edge cases you will handle (empty input, boundaries, invalid values). Keep the user's requirements exactly; do not add or drop any.\n")
+			sb.WriteString("- The self-test must cover normal cases AND edge/boundary cases; compute every expected value step by step from the requirements.\n")
+			if g := langGuidance[lang]; g != "" {
+				sb.WriteString("- " + g + "\n")
+			}
 			fmt.Fprintf(&sb, "- Then exactly ONE fenced code block (```%s) containing the whole program, followed by a short explanation in %s.\n", lang, langName(ulang))
 			if c.Args["strict_format"] == true {
 				sb.WriteString("- IMPORTANT: your previous reply had no fenced code block. Start your reply with ``` immediately.\n")
@@ -135,6 +187,9 @@ func (a *Agent) registerAgentTools() {
 				sb.WriteString("\n")
 			}
 			sb.WriteString("\nRequest:\n" + s(c.Args, "request"))
+			if n := s(c.Args, "normalized"); n != "" {
+				sb.WriteString("\n(Normalized keywords of the request, for clarity only: " + n + ")")
+			}
 			resp, err := a.chat(ctx, providers.TaskCode, ulang, sb.String(), 3000)
 			if err != nil {
 				return nil, err
@@ -145,7 +200,7 @@ func (a *Agent) registerAgentTools() {
 
 	r.Register(&tools.Tool{Name: "llm.fix", Description: "Diagnose a failure from real execution output and return a corrected program.",
 		Input: tools.Obj([]string{"language"}, map[string]*tools.Schema{"language": tools.Str("", 40), "code": tools.Str("", 200000), "request": tools.Str("", 20000), "error": tools.Str("", 20000),
-			"run_result": tools.Any(""), "validation": tools.Any(""), "attempt": tools.Num("", 0, 10), "strict_format": tools.Bool("")}),
+			"run_result": tools.Any(""), "validation": tools.Any(""), "attempt": tools.Num("", 0, 10), "strict_format": tools.Bool(""), "tests": tools.Str("", 100000)}),
 		Output: codeOut, Timeout: 3 * time.Minute, Permission: security.PermCompute, Idempotent: true,
 		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
 			lang := s(c.Args, "language")
@@ -154,7 +209,10 @@ func (a *Agent) registerAgentTools() {
 			fmt.Fprintf(&sb, "The following %s code fails. Find the root cause and return the FULL corrected program.\n", lang)
 			fmt.Fprintf(&sb, "Respond with exactly ONE fenced code block (```%s) with the complete fixed program, then explain in %s: (1) root cause, (2) what you changed.\n", lang, langName(ulang))
 			sb.WriteString("Keep or add a self-test in the entry point so that running the program verifies the fix and exits 0 on success.\n")
-			sb.WriteString("Check the self-test's expected values carefully: a failing assertion can mean the EXPECTED value is wrong rather than the code (compute expected values step by step).\n")
+			sb.WriteString("Start your reply with `Diagnosis: code_bug` or `Diagnosis: test_bug` (or `both`). Decide by checking the ORIGINAL REQUEST, not by trusting either the code or the test: compute the expected value step by step from the request. Never weaken or delete a correct test to make code pass.\n")
+			if s(c.Args, "tests") != "" {
+				fmt.Fprintf(&sb, "Return the full program in the first ```%s block. If (and only if) an independent test is wrong according to the request, return the corrected tests in a second ```%s block.\n", lang, lang)
+			}
 			if c.Args["strict_format"] == true {
 				sb.WriteString("IMPORTANT: start your reply with ``` immediately.\n")
 			}
@@ -163,6 +221,9 @@ func (a *Agent) registerAgentTools() {
 			}
 			if code := s(c.Args, "code"); code != "" {
 				fmt.Fprintf(&sb, "\nCode:\n```%s\n%s\n```\n", lang, code)
+			}
+			if tests := s(c.Args, "tests"); tests != "" {
+				fmt.Fprintf(&sb, "\nIndependent tests (written from the request by a reviewer):\n```%s\n%s\n```\n", lang, tests)
 			}
 			if rr, ok := c.Args["run_result"].(map[string]any); ok {
 				fmt.Fprintf(&sb, "\nActual execution result (sandbox): exit_code=%v timed_out=%v stage=%v\nstdout:\n%s\nstderr:\n%s\n",
@@ -182,8 +243,61 @@ func (a *Agent) registerAgentTools() {
 			if err != nil {
 				return nil, err
 			}
-			code, tag, prose := ExtractCode(resp.Text)
-			return map[string]any{"code": code, "language": nzs(planner.GuessLanguage(tag, "", code), lang), "explanation": prose, "_provider": provMeta(resp)}, nil
+			blocks := codeFence.FindAllStringSubmatch(resp.Text, -1)
+			out := map[string]any{"language": lang, "_provider": provMeta(resp), "diagnosis": diagnosisOf(resp.Text)}
+			_, tag, prose := ExtractCode(resp.Text)
+			out["explanation"] = prose
+			if len(blocks) > 0 {
+				out["code"] = strings.TrimRight(blocks[0][2], "\n")
+				out["language"] = nzs(planner.GuessLanguage(tag, "", blocks[0][2]), lang)
+			}
+			out["tests"] = s(c.Args, "tests")
+			if len(blocks) > 1 && s(c.Args, "tests") != "" {
+				out["tests"] = strings.TrimRight(blocks[1][2], "\n")
+				out["tests_changed"] = true
+			}
+			if out["code"] == nil && out["tests_changed"] == true {
+				out["code"] = s(c.Args, "code")
+			}
+			return out, nil
+		}})
+
+	r.Register(&tools.Tool{Name: "llm.tests", Description: "Write independent tests from the specification and function signatures only (never from the implementation body).",
+		Input:   tools.Obj([]string{"language", "request"}, map[string]*tools.Schema{"language": tools.Str("", 40), "request": tools.Str("", 20000), "code": tools.Str("", 200000), "normalized": tools.Str("", 2000)}),
+		Timeout: 3 * time.Minute, Permission: security.PermCompute, Idempotent: true,
+		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
+			lang, code := s(c.Args, "language"), s(c.Args, "code")
+			if fm, _ := c.Args["from_memory"].(bool); fm {
+				return nil, errors.New("skipped: reusing a verified solution (revalidated by re-running it)")
+			}
+			sigs := signatures(lang, code)
+			if len(sigs) == 0 {
+				return nil, errors.New("no top-level functions to test")
+			}
+			assertHow := "plain Python `assert actual == expected, \"description\"` statements"
+			if lang == "javascript" {
+				assertHow = "`const assert = require('node:assert');` then `assert.deepStrictEqual(actual, expected, 'description')` calls"
+			}
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "You are a test reviewer. Write 6-10 independent tests for the specification below, using %s.\n", assertHow)
+			sb.WriteString("Cover normal cases, edge cases (empty/single/large), boundaries and invalid inputs ONLY as far as the specification defines their behaviour. Compute every expected value step by step from the specification; when the specification does not define a behaviour, do not test it.\n")
+			sb.WriteString("Call only these functions (already defined; do NOT redefine them, do not import anything else):\n")
+			for _, sg := range sigs {
+				sb.WriteString("  " + sg + "\n")
+			}
+			fmt.Fprintf(&sb, "Return exactly one ```%s block with the tests and nothing that prints on success except a final line printing \"independent tests passed\".\n\nSpecification:\n%s\n", lang, s(c.Args, "request"))
+			if n := s(c.Args, "normalized"); n != "" {
+				sb.WriteString("(Normalized keywords: " + n + ")\n")
+			}
+			resp, err := a.chat(ctx, providers.TaskCode, "en", sb.String(), 1500)
+			if err != nil {
+				return nil, err
+			}
+			tests, _, _ := ExtractCode(resp.Text)
+			if strings.TrimSpace(tests) == "" {
+				return nil, errors.New("model returned no tests")
+			}
+			return map[string]any{"code": code, "language": lang, "tests": tests, "signatures": sigs, "_provider": provMeta(resp)}, nil
 		}})
 
 	r.Register(&tools.Tool{Name: "llm.answer", Description: "Answer, explain, review, refactor, write tests, analyse performance or compare implementations.",
@@ -432,6 +546,11 @@ func (a *Agent) compose(ctx context.Context, c *tools.Call) (map[string]any, err
 		}
 		run, _ := o["run"]["run"].(map[string]any)
 		ranHash, _ := o["run"]["_code_hash"].(string)
+		indRun, _ := o["run_ind"]["run"].(map[string]any)
+		indTested := indRun != nil && o["run_ind"]["_code_hash"] == hashCode(code)
+		if indTested {
+			run, ranHash = indRun, hashCode(code) // the independent run executes the final code + reviewer tests
+		}
 		tested := run != nil && ranHash == hashCode(code)
 		sb.WriteString("\n---\n")
 		switch {
@@ -451,6 +570,14 @@ func (a *Agent) compose(ctx context.Context, c *tools.Call) (map[string]any, err
 			if v, ok := o["val"]["validation"].(map[string]any); ok {
 				sb.WriteString(" " + L("Syntax check: ", "فحص الصياغة: ") + fmt.Sprint(v["ok"]))
 			}
+		}
+		if indTested && run["ok"] == true {
+			sb.WriteString(L("\n\n✅ Also passed **independent edge-case tests** written from the specification (not from the code).", "\n\n✅ نجح أيضاً في **اختبارات مستقلة للحالات الحدية** كُتبت من المواصفات (وليس من الكود)."))
+		} else if indRun != nil && !indTested {
+			sb.WriteString(L("\n\n_(Independent tests ran against an earlier version; the final version passed its own self-tests.)_", "\n\n_(الاختبارات المستقلة شُغّلت على نسخة سابقة؛ النسخة النهائية نجحت في اختباراتها الذاتية.)_"))
+		}
+		if d, _ := gen["diagnosis"].(string); d == "test_bug" || d == "both" {
+			sb.WriteString(L("\n\n_Repair diagnosis: a test expectation was wrong according to the request and was corrected._", "\n\n_تشخيص الإصلاح: توقع أحد الاختبارات كان خاطئاً حسب الطلب وتم تصحيحه._"))
 		}
 		if cp.Repairs > 0 && tested && run["ok"] == true {
 			fmt.Fprintf(&sb, L("\n\n_(Fixed automatically after %d failed test run(s).)_", "\n\n_(تم الإصلاح تلقائياً بعد %d تشغيل فاشل.)_"), cp.Repairs)

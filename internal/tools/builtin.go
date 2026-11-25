@@ -214,13 +214,24 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		}})
 	r.Register(&Tool{Name: "code.run", Description: "Run code in the isolated sandbox (no network, temp-dir writes only, CPU/memory/time limits).",
 		Input: Obj([]string{"language", "code"}, map[string]*Schema{"language": Enum("language", languages...), "code": Str("source", 200000),
-			"stdin": Str("stdin", 100000), "timeout_s": Num("timeout seconds", 0.5, 120), "memory_mb": Num("memory MB", 32, 4096)}),
+			"stdin": Str("stdin", 100000), "timeout_s": Num("timeout seconds", 0.5, 120), "memory_mb": Num("memory MB", 32, 4096),
+			"append":         Str("extra code appended before running (e.g. independent tests)", 100000),
+			"require_append": Bool("fail when there is nothing to append (independent-test runs)")}),
 		Timeout: 4 * time.Minute, Permission: security.PermCompute, Idempotent: true,
 		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
 			if d.Sandbox == nil {
 				return nil, errors.New("sandbox not configured")
 			}
-			res, err := d.Sandbox.Run(ctx, execution.RunRequest{Language: strArg(c.Args, "language"), Code: strArg(c.Args, "code"),
+			code := strArg(c.Args, "code")
+			if extra := strArg(c.Args, "append"); extra != "" {
+				code += "\n\n# ---- independent tests ----\n" + extra + "\n"
+				if l := strArg(c.Args, "language"); l != "python" && l != "py" {
+					code = strings.Replace(code, "# ---- independent tests ----", "// ---- independent tests ----", 1)
+				}
+			} else if req, _ := c.Args["require_append"].(bool); req {
+				return nil, errors.New("no independent tests were generated")
+			}
+			res, err := d.Sandbox.Run(ctx, execution.RunRequest{Language: strArg(c.Args, "language"), Code: code,
 				Stdin: strArg(c.Args, "stdin"), TimeoutS: numArg(c.Args, "timeout_s", 0), MemoryMB: int(numArg(c.Args, "memory_mb", 0))})
 			if err != nil {
 				return nil, err
