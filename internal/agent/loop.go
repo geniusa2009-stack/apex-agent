@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"regexp"
+
 	"github.com/apex-agent/apex/internal/browser"
 	"github.com/apex-agent/apex/internal/memory"
 	"github.com/apex-agent/apex/internal/planner"
@@ -109,6 +111,31 @@ func (a *Agent) runTask(id string) {
 		return
 	}
 	start := time.Now()
+	// Execution deadline (persisted, so it survives restarts).
+	if t.DeadlineAt != nil {
+		if dl, err := time.Parse(time.RFC3339Nano, *t.DeadlineAt); err == nil {
+			var dcancel context.CancelFunc
+			ctx, dcancel = context.WithDeadline(ctx, dl)
+			defer dcancel()
+			c.cancel = func() { dcancel(); cancel() }
+		}
+	}
+	// Heartbeat: proves the task is alive and reports progress for long-running work.
+	hbDone := make(chan struct{})
+	defer close(hbDone)
+	go func() {
+		tk := time.NewTicker(a.opts.Heartbeat)
+		defer tk.Stop()
+		for {
+			select {
+			case <-hbDone:
+				return
+			case <-tk.C:
+				_ = a.store.Heartbeat(context.Background(), id)
+				a.publish("task.heartbeat", id, map[string]any{"elapsed_s": int(time.Since(start).Seconds())})
+			}
+		}
+	}()
 	cp := loadCheckpoint(t.Checkpoint)
 	t.State, t.StateReason = memory.StateRunning, ""
 	a.save(ctx, t, cp)
@@ -150,7 +177,11 @@ func (a *Agent) runTask(id string) {
 
 		var act ActOutput
 		if sel.Blocked != "" {
-			act = ActOutput{Err: errors.New(sel.Blocked), Error: sel.Blocked}
+			err := sel.BlockErr
+			if err == nil {
+				err = errors.New(sel.Blocked)
+			}
+			act = ActOutput{Err: err, Error: sel.Blocked}
 		} else {
 			st.Status = memory.StepInProgress
 			st.Attempts++
@@ -266,6 +297,16 @@ func firstNonEmpty(s ...string) string {
 // interrupt persists state after a pause/cancel/shutdown request.
 func (a *Agent) interrupt(t *memory.Task, cp *Checkpoint, c *control) {
 	ctx := context.Background()
+	if t.DeadlineAt != nil {
+		if dl, err := time.Parse(time.RFC3339Nano, *t.DeadlineAt); err == nil && time.Now().After(dl) {
+			t.State, t.StateReason = memory.StateFailed, "deadline exceeded ("+*t.DeadlineAt+"); checkpoint kept"
+			a.store.RecordFailure(ctx, t.ID, "", "", FailDeadline, t.StateReason, RecoveryPolicy[FailDeadline], false)
+			a.save(ctx, t, cp)
+			a.observe(ctx, t.ID, "", "reflect", "error", t.StateReason, nil)
+			a.publish("task.state", t.ID, map[string]any{"state": t.State, "reason": t.StateReason})
+			return
+		}
+	}
 	cur, err := a.store.GetTask(ctx, t.ID)
 	if err == nil && cur.State == memory.StateCancelled {
 		cur.Checkpoint, _ = json.Marshal(cp)
@@ -395,7 +436,7 @@ func (a *Agent) stageSelect(ctx context.Context, t *memory.Task, cp *Checkpoint,
 	}
 	sel := SelectOutput{Tool: step.Tool, Args: args, Fingerprint: planner.ActionFingerprint(step.Tool, args)}
 	if err := a.tools.CheckArgs(step.Tool, args); err != nil {
-		sel.Blocked = err.Error()
+		sel.Blocked, sel.BlockErr = err.Error(), err
 		return sel
 	}
 	st := cp.States[cp.Cursor]
@@ -554,7 +595,8 @@ func isTransient(err error) bool {
 		return false
 	}
 	if errors.Is(err, providers.ErrAllUnavailable) {
-		return false
+		// A temporary outage (providers were tried and failed) gets a bounded retry; "nothing configured" does not.
+		return strings.Contains(err.Error(), "tried")
 	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "timed out") || strings.Contains(s, "timeout") || strings.Contains(s, "connection refused") || strings.Contains(s, "temporarily")
@@ -580,6 +622,13 @@ func (a *Agent) stageReflect(ctx context.Context, t *memory.Task, cp *Checkpoint
 		} else {
 			r = ReflectOutput{Decision: DecideFail, Summary: "cannot recover: " + firstNonEmpty(act.Error, ver.Reason)}
 		}
+	}
+	if act.Err != nil || !ver.Passed {
+		class := ClassifyFailure(step.Tool, act.Err, ver, act.Output)
+		r.Summary = "[" + class + "] " + r.Summary
+		msg := firstNonEmpty(act.Error, ver.Reason)
+		a.store.RecordFailure(ctx, t.ID, st.StepID, step.Tool, class, msg, r.Decision+": "+RecoveryPolicy[class], r.Decision != DecideFail)
+		a.publish("task.failure", t.ID, map[string]any{"class": class, "tool": step.Tool, "decision": r.Decision})
 	}
 	kind := "decision"
 	if r.Decision == DecideRetry || r.Decision == DecideRepair {
@@ -725,9 +774,18 @@ func (a *Agent) storeMemory(ctx context.Context, t *memory.Task, cp *Checkpoint,
 		if code == "" {
 			return
 		}
-		if fromMem, _ := cp.Outputs["gen"]["from_memory"].(bool); fromMem && len(cp.Failures) == 0 {
-			a.observe(ctx, t.ID, "", "store", "info", "Reused a verified solution from memory and revalidated it; not storing a duplicate.", nil)
-			return
+		if fromMem, _ := cp.Outputs["gen"]["from_memory"].(bool); fromMem {
+			id := int64(toF(cp.Outputs["gen"]["memory_id"]))
+			ok := len(cp.Failures) == 0 && cp.Outputs["run"]["run"] != nil && cp.Repairs == 0
+			// Reuse outcome is learned: a failed revalidation marks the memory as rejected (inaccurate).
+			_ = a.store.RecordReuse(ctx, id, ok)
+			if cp.Outputs["gen"]["match_type"] == "exact" && ok {
+				a.observe(ctx, t.ID, "", "store", "info", "Reused a verified solution from memory and revalidated it; not storing a duplicate.", nil)
+				return
+			}
+			if !ok {
+				a.observe(ctx, t.ID, "", "store", "info", fmt.Sprintf("Remembered solution #%d failed revalidation; downgraded to rejected.", id), nil)
+			}
 		}
 		run, _ := cp.Outputs["run"]["run"].(map[string]any)
 		ranCode, _ := cp.Outputs["run"]["_code_hash"].(string)
@@ -777,7 +835,16 @@ func (a *Agent) storeMemory(ctx context.Context, t *memory.Task, cp *Checkpoint,
 			a.log.Warn("save solution", "err", err)
 			return
 		}
-		a.observe(ctx, t.ID, "", "store", "info", fmt.Sprintf("Stored solution #%d (verified=%v, outcome=%s).", sol.ID, verified, outcome), map[string]any{"solution_id": sol.ID})
+		sol.NormalizedIntent = u.Normalized
+		if a.retr != nil {
+			ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			if err := a.retr.Index(ictx, sol); err != nil {
+				a.log.Warn("semantic index", "err", err)
+			}
+			cancel()
+		}
+		a.recordRepairs(ctx, t, cp, u.Language, verified)
+		a.observe(ctx, t.ID, "", "store", "info", fmt.Sprintf("Stored solution #%d (verified=%v, trust=%s, outcome=%s).", sol.ID, verified, sol.TrustLevel, outcome), map[string]any{"solution_id": sol.ID})
 		a.publish("memory.stored", t.ID, map[string]any{"kind": "solution", "id": sol.ID, "verified": verified})
 	case planner.IntentResearch:
 		g, _ := cp.Outputs["search"]["gathered"].(map[string]any)
@@ -799,6 +866,43 @@ func (a *Agent) storeMemory(ctx context.Context, t *memory.Task, cp *Checkpoint,
 		}
 		a.observe(ctx, t.ID, "", "store", "info", fmt.Sprintf("Stored research summary #%d with %d sources.", id, len(srcs)), nil)
 		a.publish("memory.stored", t.ID, map[string]any{"kind": "knowledge", "id": id})
+	}
+}
+
+var excRe = regexp.MustCompile(`(?m)^(\w+(?:Error|Exception|Warning)|panic|SyntaxError|AssertionError)\b`)
+
+// errorSignature reduces a failure to a stable signature (exception type) for repeated-error analysis.
+func errorSignature(run map[string]any) string {
+	se := fmt.Sprint(run["stderr"])
+	if m := excRe.FindAllString(se, -1); len(m) > 0 {
+		return m[len(m)-1]
+	}
+	if run["timed_out"] == true {
+		return "Timeout"
+	}
+	return ""
+}
+
+// recordRepairs stores how each repair went, for strategy statistics (/api/v1/insights).
+func (a *Agent) recordRepairs(ctx context.Context, t *memory.Task, cp *Checkpoint, category string, finalOK bool) {
+	var lastRun map[string]any
+	for i, st := range cp.Plan.Steps {
+		if i >= len(cp.States) {
+			break
+		}
+		out := cp.States[i].Output
+		if st.Tool == "code.run" {
+			lastRun, _ = out["run"].(map[string]any)
+		}
+		if st.Tool != "llm.fix" || lastRun == nil {
+			continue
+		}
+		prov, model := "", ""
+		if p, ok := out["_provider"].(map[string]any); ok {
+			prov, model = fmt.Sprint(p["provider"]), fmt.Sprint(p["model"])
+		}
+		a.store.RecordRepair(ctx, memory.RepairEvent{TaskID: t.ID, Category: category, ErrorClass: fmt.Sprint(lastRun["stage"]), ErrorSignature: errorSignature(lastRun),
+			Strategy: "llm.fix with real execution output", Diagnosis: fmt.Sprint(out["diagnosis"]), Success: finalOK, Provider: prov, Model: model})
 	}
 }
 

@@ -30,11 +30,14 @@ type Groq struct {
 // NewGroq creates the Groq adapter.
 func NewGroq(cfg config.ProviderConfig) *Groq { return &Groq{cfg: cfg, client: newClient(cfg.Timeout)} }
 
-func (g *Groq) Name() string        { return "groq" }
-func (g *Groq) Model(string) string { return g.cfg.Model }
-func (g *Groq) Configured() bool    { return g.cfg.APIKey != "" }
-func (g *Groq) Capabilities() Capabilities {
-	return Capabilities{JSONMode: true, Code: 0.8, Reasoning: 0.8, Arabic: 0.6}
+func (g *Groq) Name() string               { return "groq" }
+func (g *Groq) Model(string) string        { return g.cfg.Model }
+func (g *Groq) Configured() bool           { return g.cfg.APIKey != "" }
+func (g *Groq) Capabilities() Capabilities { return ModelCaps("groq", g.cfg.Model) }
+
+// Probe checks the key and reachability via the model list (no generation cost).
+func (g *Groq) Probe(ctx context.Context) error {
+	return getProbe(ctx, g.client, "groq", strings.TrimRight(g.cfg.BaseURL, "/")+"/models", map[string]string{"Authorization": "Bearer " + g.cfg.APIKey})
 }
 
 type oaiResp struct {
@@ -86,11 +89,14 @@ func NewGemini(cfg config.ProviderConfig) *Gemini {
 	return &Gemini{cfg: cfg, client: newClient(cfg.Timeout)}
 }
 
-func (g *Gemini) Name() string        { return "gemini" }
-func (g *Gemini) Model(string) string { return g.cfg.Model }
-func (g *Gemini) Configured() bool    { return g.cfg.APIKey != "" }
-func (g *Gemini) Capabilities() Capabilities {
-	return Capabilities{JSONMode: true, Code: 0.85, Reasoning: 0.85, Arabic: 0.85}
+func (g *Gemini) Name() string               { return "gemini" }
+func (g *Gemini) Model(string) string        { return g.cfg.Model }
+func (g *Gemini) Configured() bool           { return g.cfg.APIKey != "" }
+func (g *Gemini) Capabilities() Capabilities { return ModelCaps("gemini", g.cfg.Model) }
+
+// Probe checks the key and reachability via the model list (no generation cost).
+func (g *Gemini) Probe(ctx context.Context) error {
+	return getProbe(ctx, g.client, "gemini", strings.TrimRight(g.cfg.BaseURL, "/")+"/models?pageSize=1", map[string]string{"x-goog-api-key": g.cfg.APIKey})
 }
 
 type geminiResp struct {
@@ -158,11 +164,15 @@ func NewCohere(cfg config.ProviderConfig) *Cohere {
 	return &Cohere{cfg: cfg, client: newClient(cfg.Timeout)}
 }
 
-func (c *Cohere) Name() string        { return "cohere" }
-func (c *Cohere) Model(string) string { return c.cfg.Model }
-func (c *Cohere) Configured() bool    { return c.cfg.APIKey != "" }
-func (c *Cohere) Capabilities() Capabilities {
-	return Capabilities{JSONMode: true, Code: 0.7, Reasoning: 0.75, Arabic: 0.8}
+func (c *Cohere) Name() string               { return "cohere" }
+func (c *Cohere) Model(string) string        { return c.cfg.Model }
+func (c *Cohere) Configured() bool           { return c.cfg.APIKey != "" }
+func (c *Cohere) Capabilities() Capabilities { return ModelCaps("cohere", c.cfg.Model) }
+
+// Probe checks the key and reachability via the model list (no generation cost).
+func (c *Cohere) Probe(ctx context.Context) error {
+	base := strings.Replace(strings.TrimRight(c.cfg.BaseURL, "/"), "/v2", "/v1", 1)
+	return getProbe(ctx, c.client, "cohere", base+"/models?page_size=1", map[string]string{"Authorization": "Bearer " + c.cfg.APIKey})
 }
 
 type cohereResp struct {
@@ -222,17 +232,20 @@ func NewOllama(cfg config.ProviderConfig) *Ollama {
 	return &Ollama{cfg: cfg, client: newClient(cfg.Timeout)}
 }
 
-func (o *Ollama) Name() string { return "ollama" }
+func (o *Ollama) Name() string {
+	if o.cfg.Name != "" && o.cfg.Name != "ollama" {
+		return o.cfg.Name
+	}
+	return "ollama"
+}
 func (o *Ollama) Model(taskType string) string {
 	if taskType == TaskCode && o.cfg.CodeModel != "" {
 		return o.cfg.CodeModel
 	}
 	return o.cfg.Model
 }
-func (o *Ollama) Configured() bool { return o.cfg.Enabled && o.cfg.BaseURL != "" }
-func (o *Ollama) Capabilities() Capabilities {
-	return Capabilities{JSONMode: true, Code: 0.55, Reasoning: 0.4, Arabic: 0.3, Local: true}
-}
+func (o *Ollama) Configured() bool           { return o.cfg.Enabled && o.cfg.BaseURL != "" }
+func (o *Ollama) Capabilities() Capabilities { return ModelCaps("ollama", o.cfg.Model) }
 
 type ollamaResp struct {
 	Message struct {
@@ -291,14 +304,39 @@ func (o *Ollama) Probe(ctx context.Context) error {
 	return &Error{Provider: "ollama", Class: ClassBadRequest, Msg: "model " + o.cfg.Model + " is not installed (run: ollama pull " + o.cfg.Model + ")"}
 }
 
+func getProbe(ctx context.Context, c *http.Client, provider, u string, hdr map[string]string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return AsError(provider, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return &Error{Provider: provider, Status: resp.StatusCode, Class: classifyStatus(resp.StatusCode), RetryAfter: parseRetryAfter(resp.Header), Msg: "health probe failed"}
+	}
+	return nil
+}
+
 func ms(start time.Time) float64 { return float64(time.Since(start).Microseconds()) / 1000 }
 
-// FromConfig builds the standard adapters.
+// FromConfig builds the standard adapters. Extra local models (OLLAMA_EXTRA_MODELS) become separate providers
+// named "ollama/<model>" so routing and benchmarks can compare them.
 func FromConfig(cfg *config.Config) []Provider {
-	return []Provider{
+	ps := []Provider{
 		NewGroq(cfg.Providers["groq"]),
 		NewGemini(cfg.Providers["gemini"]),
 		NewCohere(cfg.Providers["cohere"]),
 		NewOllama(cfg.Providers["ollama"]),
 	}
+	for _, m := range cfg.OllamaExtraModels {
+		oc := cfg.Providers["ollama"]
+		oc.Name, oc.Model, oc.CodeModel = "ollama/"+m, m, ""
+		ps = append(ps, NewOllama(oc))
+	}
+	return ps
 }

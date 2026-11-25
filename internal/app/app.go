@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/apex-agent/apex/internal/providers"
 	"github.com/apex-agent/apex/internal/research"
 	"github.com/apex-agent/apex/internal/security"
+	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
 )
 
@@ -47,6 +49,7 @@ type Options struct {
 	LogOutput *os.File
 	RouterOpt *providers.RouterOptions
 	AgentOpt  *agent.Options
+	Retriever *semantic.Retriever
 }
 
 // New builds the app.
@@ -80,11 +83,32 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	if ps == nil {
 		ps = providers.FromConfig(cfg)
 	}
-	ropt := providers.RouterOptions{MaxRetries: cfg.MaxRetries, Order: cfg.ProviderOrder}
+	ropt := providers.RouterOptions{MaxRetries: cfg.MaxRetries, Order: cfg.ProviderOrder, MaxCostClass: cfg.MaxCostClass}
 	if o.RouterOpt != nil {
 		ropt = *o.RouterOpt
 	}
 	router := providers.NewRouter(ps, ropt, m, store, log)
+	for name, enabled := range store.ProviderSettings(context.Background()) {
+		router.SetEnabled(name, enabled)
+	}
+	if hist, err := store.ProviderTaskStats(context.Background()); err == nil {
+		var seed []providers.TaskStat
+		for _, h := range hist {
+			if h.Calls >= 3 && h.TaskType != "" {
+				seed = append(seed, providers.TaskStat{Provider: h.Provider, TaskType: h.TaskType, Rate: h.Success, N: h.Calls})
+			}
+		}
+		router.LoadStats(seed) // routing starts from measured outcomes, not only priors
+	}
+	var retr *semantic.Retriever
+	if o.Retriever != nil {
+		retr = o.Retriever
+	} else {
+		retr = &semantic.Retriever{Store: store}
+		if oc := cfg.Providers["ollama"]; oc.Enabled && cfg.EmbedModel != "" && cfg.EmbedModel != "none" {
+			retr.Embedder = &semantic.OllamaEmbedder{BaseURL: oc.BaseURL, ModelName: cfg.EmbedModel}
+		}
+	}
 
 	bc := browser.New(cfg.BrowserURL)
 	sandbox := &execution.Sandbox{Python: cfg.PythonBin, Dir: cfg.PythonDir, Timeout: cfg.ExecTimeout, MemoryMB: cfg.ExecMemoryMB}
@@ -110,13 +134,14 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	rs := &research.Service{Search: searcher, Fetcher: fetcher}
 	reg := tools.NewRegistry(store, m, bus, log)
 	tools.RegisterBuiltins(reg, tools.Deps{Browser: bc, Sandbox: sandbox, Research: rs, Store: store, Guard: security.NewPathGuard(cfg.WorkspacePaths), Metrics: m})
-	aopt := agent.Options{Workers: cfg.Workers}
+	aopt := agent.Options{Workers: cfg.Workers, TaskDeadline: cfg.TaskDeadline}
 	if o.AgentOpt != nil {
 		aopt = *o.AgentOpt
 	}
-	ag := agent.New(agent.Deps{Store: store, Tools: reg, LLM: router, Bus: bus, Metrics: m, Log: log, Sandbox: sandbox, Research: rs, Browser: bc}, aopt)
+	ag := agent.New(agent.Deps{Store: store, Tools: reg, LLM: router, Bus: bus, Metrics: m, Log: log, Sandbox: sandbox, Research: rs, Browser: bc, Retriever: retr}, aopt)
 	srv := &api.Server{Agent: ag, Store: store, Router: router, Tools: reg, Browser: bc, Metrics: m, Bus: bus, Log: log, Token: cfg.APIToken,
-		AllowedOrigins: cfg.AllowedOrigins, DashboardDir: cfg.DashboardDir, ChatWait: cfg.ChatWait, Started: time.Now(), Runtimes: cachedRuntimes(sandbox)}
+		AllowedOrigins: cfg.AllowedOrigins, DashboardDir: cfg.DashboardDir, ChatWait: cfg.ChatWait, Started: time.Now(), Runtimes: cachedRuntimes(sandbox),
+		Retriever: retr, MinFreeDiskMB: cfg.MinFreeDiskMB}
 	return &App{Cfg: cfg, Log: log, Store: store, Router: router, Agent: ag, Tools: reg, Bus: bus, Metrics: m, Browser: bc, Server: srv, Redactor: red}, nil
 }
 
@@ -150,7 +175,33 @@ func (a *App) Start(ctx context.Context) error {
 			}
 		}
 	}()
+	go a.monitorResources(ctx)
 	return a.Agent.Start(ctx)
+}
+
+// CheckResources applies the disk-space policy once (also called by tests).
+func (a *App) CheckResources(ctx context.Context) {
+	free := a.Store.DiskFreeMB()
+	if free >= 0 && free < a.Cfg.MinFreeDiskMB {
+		a.Agent.Hold(fmt.Sprintf("low disk space (%d MB free, minimum %d MB)", free, a.Cfg.MinFreeDiskMB))
+	} else if free >= 0 {
+		a.Agent.ReleaseHold(ctx, "low disk space")
+	}
+}
+
+// monitorResources protects SQLite and the host: when free disk drops below the threshold, new work is held and
+// running tasks pause at their next step boundary; work resumes automatically when space recovers.
+func (a *App) monitorResources(ctx context.Context) {
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		a.CheckResources(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // HTTPServer returns a configured http.Server.

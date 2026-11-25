@@ -727,6 +727,13 @@ Use "extract" with "section" to read a section that answers the objective; "done
 func (ap *autopilot) record(st AutopilotStep) {
 	st.N = len(ap.steps) + 1
 	ap.steps = append(ap.steps, st)
+	if st.Action != "observe" {
+		domain := ""
+		if u, err := url.Parse(st.URL); err == nil {
+			domain = u.Host
+		}
+		ap.a.store.RecordBrowserStrategy(context.Background(), domain, st.Level, st.Action, truncate(st.Target, 200), st.Verified, st.MS)
+	}
 	ap.a.publish("autopilot.step", ap.call.TaskID, map[string]any{"n": st.N, "action": st.Action, "target": st.Target, "level": st.Level, "result": st.Result, "url": st.URL})
 	ap.a.observe(context.Background(), ap.call.TaskID, ap.call.StepID, "act", "evidence",
 		fmt.Sprintf("autopilot #%d [%s] %s %s → %s", st.N, st.Level, st.Action, st.Target, st.Result), st)

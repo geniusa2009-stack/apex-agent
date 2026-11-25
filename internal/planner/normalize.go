@@ -69,6 +69,18 @@ var arLexicon = []struct {
 	{[]string{"كلاس", "صنف"}, "class"},
 	{[]string{"حلقة", "لوب", "تكرار حلقي"}, "loop"},
 	{[]string{"مشكلة", "المشكلة", "مسألة", "المسالة", "بروبلم"}, "problem"},
+	{[]string{"دمج", "ادمج", "يدمج", "تدمج", "ميرج"}, "merge"},
+	{[]string{"مرتبة", "مرتبتين", "مترتبة", "مرتب"}, "sorted"},
+	{[]string{"متحركة", "المتحركة", "حروف العلة", "فاول"}, "vowels"},
+	{[]string{"مئوية", "سيليزيوس", "سلسيوس"}, "celsius"},
+	{[]string{"فهرنهايت", "فهرنهيت"}, "fahrenheit"},
+	{[]string{"تصاعدي", "تصاعديا", "تصاعدياً"}, "ascending"},
+	{[]string{"تنازلي", "تنازليا", "تنازلياً"}, "descending"},
+	{[]string{"تكراري", "بالتكرار", "ايتيراتيف"}, "iterative"},
+	{[]string{"عودي", "تعاودي", "ريكيرسف", "ريكرجن"}, "recursive"},
+	{[]string{"عنصر", "عناصر", "العناصر"}, "elements items"},
+	{[]string{"مسطحة", "فلاتن"}, "flatten"},
+	{[]string{"متداخلة", "متشعبة", "نستد"}, "nested"},
 }
 
 var arPrefixes = []string{"وال", "بال", "فال", "كال", "لل", "ال", "و", "ب", "ف", "ل", "ي", "ت", "ن"}
@@ -160,6 +172,16 @@ func NormalizeIntent(text string) string {
 	return strings.Join(out, " ")
 }
 
+// termSynonyms canonicalises common programming synonyms (after plural stripping).
+var termSynonyms = map[string]string{
+	"string": "text", "str": "text", "sentence": "text", "characters": "character", "letter": "character", "char": "character",
+	"array": "list", "arrays": "list", "sequence": "list", "items": "element", "item": "element",
+	"largest": "max", "maximum": "max", "biggest": "max", "highest": "max", "smallest": "min", "minimum": "min", "lowest": "min",
+	"integer": "number", "int": "number", "num": "number", "repeated": "duplicate", "duplicate": "duplicate", "distinct": "unique",
+	"test": "check", "validate": "check", "verify": "check", "whether": "check", "reverses": "reverse", "reversed": "reverse",
+	"sorted": "sort", "sorting": "sort", "merges": "merge", "merging": "merge", "counting": "count",
+}
+
 // KeyTerms extracts normalized content terms (lower-case, deduplicated, sorted) used to compare requests
 // for important differences before reusing a remembered solution.
 func KeyTerms(text string) []string {
@@ -175,6 +197,9 @@ func KeyTerms(text string) []string {
 			continue
 		}
 		w = strings.TrimSuffix(w, "s")
+		if c, ok := termSynonyms[w]; ok {
+			w = c
+		}
 		set[w] = true
 	}
 	out := make([]string, 0, len(set))

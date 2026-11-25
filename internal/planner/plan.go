@@ -72,7 +72,7 @@ func Build(u *Understanding) *Plan {
 			add(PlanStep{Ref: "run", Tool: "code.run", Args: map[string]any{"language": lang}, From: map[string]string{"code": "gen.code"}, Purpose: "run the program's self-tests", Verify: Verify{Kind: "exit_zero"}})
 			if lang == "python" || lang == "javascript" {
 				// Independent edge-case tests written from the specification + signatures only (not the implementation).
-				add(PlanStep{Ref: "gen", Tool: "llm.tests", Args: map[string]any{"language": lang, "request": u.Query, "normalized": u.Normalized}, From: map[string]string{"code": "gen.code", "from_memory": "gen.from_memory"},
+				add(PlanStep{Ref: "gen", Tool: "llm.tests", Args: map[string]any{"language": lang, "request": u.Query, "normalized": u.Normalized}, From: map[string]string{"code": "gen.code", "from_memory": "gen.from_memory", "match_type": "gen.match_type"},
 					Purpose: "write independent edge/boundary/negative tests from the specification", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "tests"}}, Optional: true})
 				add(PlanStep{Ref: "run_ind", Tool: "code.run", Args: map[string]any{"language": lang, "require_append": true}, From: map[string]string{"code": "gen.code", "append": "gen.tests"},
 					Purpose: "run independent tests against the program", Verify: Verify{Kind: "exit_zero"}, Optional: true})

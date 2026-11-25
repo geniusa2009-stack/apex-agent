@@ -14,6 +14,7 @@ import (
 	"github.com/apex-agent/apex/internal/providers"
 	"github.com/apex-agent/apex/internal/research"
 	"github.com/apex-agent/apex/internal/security"
+	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
 )
 
@@ -128,6 +129,30 @@ func (a *Agent) registerAgentTools() {
 			cat, in := s(c.Args, "category"), s(c.Args, "input")
 			fp := memory.Fingerprint(cat, in)
 			out := map[string]any{"fingerprint": fp}
+			if a.retr != nil {
+				// Hybrid retrieval: exact fingerprint + FTS + normalized keywords + local embeddings + trust, with a difference check.
+				matches, err := a.retr.Search(ctx, cat, in, 4, semantic.DefaultOptions)
+				if err == nil {
+					var sims, summary []map[string]any
+					for _, m := range matches {
+						entry := map[string]any{"id": m.Solution.ID, "input": truncate(m.Solution.InputDescription, 300), "match_type": m.Type, "score": m.Score,
+							"differences": m.Differences, "trust_level": m.Solution.TrustLevel, "verified": m.Solution.Verified, "reusable": m.Reusable}
+						summary = append(summary, entry)
+						if m.Reusable && out["match"] == nil {
+							match := copyArgs(entry)
+							match["code"] = m.Solution.Solution
+							out["match"] = match
+							continue
+						}
+						ref := copyArgs(entry)
+						ref["code"] = truncate(m.Solution.Solution, 2500)
+						sims = append(sims, ref)
+					}
+					out["similar"], out["retrieval"] = sims, summary
+					a.publish("memory.retrieved", c.TaskID, map[string]any{"matches": summary})
+					return out, nil
+				}
+			}
 			exact, err := a.store.FindExact(ctx, fp)
 			if err != nil {
 				return nil, err
@@ -162,7 +187,7 @@ func (a *Agent) registerAgentTools() {
 			lang := s(c.Args, "language")
 			if m, ok := c.Args["memory"].(map[string]any); ok {
 				if code, _ := m["code"].(string); code != "" {
-					return map[string]any{"code": code, "language": lang, "from_memory": true, "memory_id": m["id"],
+					return map[string]any{"code": code, "language": lang, "from_memory": true, "memory_id": m["id"], "match_type": m["match_type"], "match_score": m["score"],
 						"explanation": "Reused a previously verified solution from memory; it is re-run below to revalidate it in the current environment."}, nil
 				}
 			}
@@ -263,11 +288,12 @@ func (a *Agent) registerAgentTools() {
 		}})
 
 	r.Register(&tools.Tool{Name: "llm.tests", Description: "Write independent tests from the specification and function signatures only (never from the implementation body).",
-		Input:   tools.Obj([]string{"language", "request"}, map[string]*tools.Schema{"language": tools.Str("", 40), "request": tools.Str("", 20000), "code": tools.Str("", 200000), "normalized": tools.Str("", 2000)}),
+		Input: tools.Obj([]string{"language", "request"}, map[string]*tools.Schema{"language": tools.Str("", 40), "request": tools.Str("", 20000), "code": tools.Str("", 200000), "normalized": tools.Str("", 2000),
+			"from_memory": tools.Bool(""), "match_type": tools.Str("", 40)}),
 		Timeout: 3 * time.Minute, Permission: security.PermCompute, Idempotent: true,
 		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
 			lang, code := s(c.Args, "language"), s(c.Args, "code")
-			if fm, _ := c.Args["from_memory"].(bool); fm {
+			if fm, _ := c.Args["from_memory"].(bool); fm && s(c.Args, "match_type") == "exact" {
 				return nil, errors.New("skipped: reusing a verified solution (revalidated by re-running it)")
 			}
 			sigs := signatures(lang, code)
@@ -538,7 +564,12 @@ func (a *Agent) compose(ctx context.Context, c *tools.Call) (map[string]any, err
 			break
 		}
 		if gen["from_memory"] == true {
-			sb.WriteString(L("♻️ Found a previously verified solution in memory.\n\n", "♻️ وجدت حلاً سبق التحقق منه في الذاكرة.\n\n"))
+			if gen["match_type"] == "similar" {
+				fmt.Fprintf(&sb, L("♻️ Reused a verified solution to a semantically equivalent request (similarity %v, no requirement differences found); it is re-tested below.\n\n",
+					"♻️ أُعيد استخدام حل مُتحقق منه لطلب مكافئ دلالياً (التشابه %v، دون اختلاف في المتطلبات)؛ وتمت إعادة اختباره بالأسفل.\n\n"), gen["match_score"])
+			} else {
+				sb.WriteString(L("♻️ Found a previously verified solution in memory.\n\n", "♻️ وجدت حلاً سبق التحقق منه في الذاكرة.\n\n"))
+			}
 		}
 		fmt.Fprintf(&sb, "```%s\n%s\n```\n", lang, code)
 		if ex, _ := gen["explanation"].(string); ex != "" {

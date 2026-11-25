@@ -23,26 +23,31 @@ type ProviderConfig struct {
 
 // Config is the full service configuration.
 type Config struct {
-	Addr           string
-	DataDir        string
-	DBPath         string
-	WorkspacePaths []string
-	APIToken       string `json:"-"`
-	AllowedOrigins []string
-	BrowserURL     string
-	PythonBin      string
-	PythonDir      string
-	DashboardDir   string
-	Workers        int
-	ExecTimeout    time.Duration
-	ExecMemoryMB   int
-	LogLevel       string
-	SearchProvider string
-	SearXNGURL     string
-	ProviderOrder  []string
-	MaxRetries     int
-	Providers      map[string]ProviderConfig
-	ChatWait       time.Duration
+	Addr              string
+	DataDir           string
+	DBPath            string
+	WorkspacePaths    []string
+	APIToken          string `json:"-"`
+	AllowedOrigins    []string
+	BrowserURL        string
+	PythonBin         string
+	PythonDir         string
+	DashboardDir      string
+	Workers           int
+	ExecTimeout       time.Duration
+	ExecMemoryMB      int
+	LogLevel          string
+	SearchProvider    string
+	SearXNGURL        string
+	ProviderOrder     []string
+	MaxRetries        int
+	Providers         map[string]ProviderConfig
+	ChatWait          time.Duration
+	OllamaExtraModels []string
+	EmbedModel        string
+	MaxCostClass      string
+	TaskDeadline      time.Duration
+	MinFreeDiskMB     int64
 }
 
 // Secrets returns every configured secret value so the logger can redact them.
@@ -123,26 +128,31 @@ func Load(root string) *Config {
 	ws := splitList(env("APEX_WORKSPACE_PATHS", filepath.Join(dataDir, "workspace")), ":")
 	timeout := envDur("APEX_PROVIDER_TIMEOUT", 45*time.Second)
 	c := &Config{
-		Addr:           env("APEX_ADDR", "127.0.0.1:7070"),
-		DataDir:        dataDir,
-		DBPath:         env("APEX_DB_PATH", filepath.Join(dataDir, "apex.db")),
-		WorkspacePaths: ws,
-		APIToken:       os.Getenv("APEX_API_TOKEN"),
-		AllowedOrigins: splitList(env("APEX_ALLOWED_ORIGINS", "http://127.0.0.1:7070,http://localhost:7070,http://127.0.0.1:5173,http://localhost:5173"), ","),
-		BrowserURL:     env("APEX_BROWSER_URL", "http://127.0.0.1:7071"),
-		PythonBin:      env("APEX_PYTHON", "python3"),
-		PythonDir:      env("APEX_PYTHON_DIR", filepath.Join(root, "python")),
-		DashboardDir:   env("APEX_DASHBOARD_DIR", filepath.Join(root, "dashboard", "dist")),
-		Workers:        envInt("APEX_WORKERS", 2),
-		ExecTimeout:    envDur("APEX_EXEC_TIMEOUT", 10*time.Second),
-		ExecMemoryMB:   envInt("APEX_EXEC_MEMORY_MB", 512),
-		LogLevel:       env("APEX_LOG_LEVEL", "info"),
-		SearchProvider: env("APEX_SEARCH_PROVIDER", "duckduckgo"),
-		SearXNGURL:     os.Getenv("APEX_SEARXNG_URL"),
-		ProviderOrder:  splitList(env("APEX_PROVIDER_ORDER", "groq,gemini,cohere,ollama"), ","),
-		MaxRetries:     envInt("APEX_PROVIDER_MAX_RETRIES", 2),
-		ChatWait:       envDur("APEX_CHAT_WAIT", 120*time.Second),
-		Providers:      map[string]ProviderConfig{},
+		Addr:              env("APEX_ADDR", "127.0.0.1:7070"),
+		DataDir:           dataDir,
+		DBPath:            env("APEX_DB_PATH", filepath.Join(dataDir, "apex.db")),
+		WorkspacePaths:    ws,
+		APIToken:          os.Getenv("APEX_API_TOKEN"),
+		AllowedOrigins:    splitList(env("APEX_ALLOWED_ORIGINS", "http://127.0.0.1:7070,http://localhost:7070,http://127.0.0.1:5173,http://localhost:5173"), ","),
+		BrowserURL:        env("APEX_BROWSER_URL", "http://127.0.0.1:7071"),
+		PythonBin:         env("APEX_PYTHON", "python3"),
+		PythonDir:         env("APEX_PYTHON_DIR", filepath.Join(root, "python")),
+		DashboardDir:      env("APEX_DASHBOARD_DIR", filepath.Join(root, "dashboard", "dist")),
+		Workers:           envInt("APEX_WORKERS", 2),
+		ExecTimeout:       envDur("APEX_EXEC_TIMEOUT", 10*time.Second),
+		ExecMemoryMB:      envInt("APEX_EXEC_MEMORY_MB", 512),
+		LogLevel:          env("APEX_LOG_LEVEL", "info"),
+		SearchProvider:    env("APEX_SEARCH_PROVIDER", "duckduckgo"),
+		SearXNGURL:        os.Getenv("APEX_SEARXNG_URL"),
+		ProviderOrder:     splitList(env("APEX_PROVIDER_ORDER", "groq,gemini,cohere,ollama"), ","),
+		MaxRetries:        envInt("APEX_PROVIDER_MAX_RETRIES", 2),
+		ChatWait:          envDur("APEX_CHAT_WAIT", 120*time.Second),
+		OllamaExtraModels: splitList(os.Getenv("OLLAMA_EXTRA_MODELS"), ","),
+		EmbedModel:        env("OLLAMA_EMBED_MODEL", "embeddinggemma-2:270m"),
+		MaxCostClass:      env("APEX_MAX_COST_CLASS", "high"),
+		TaskDeadline:      envDur("APEX_TASK_DEADLINE", 30*time.Minute),
+		MinFreeDiskMB:     int64(envInt("APEX_MIN_FREE_DISK_MB", 300)),
+		Providers:         map[string]ProviderConfig{},
 	}
 	c.Providers["groq"] = ProviderConfig{Name: "groq", BaseURL: env("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
 		Model: env("GROQ_MODEL", "llama-3.3-70b-versatile"), APIKey: os.Getenv("GROQ_API_KEY"), Timeout: timeout}

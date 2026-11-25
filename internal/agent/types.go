@@ -80,6 +80,7 @@ type SelectOutput struct {
 	Args        map[string]any `json:"args"`
 	Fingerprint string         `json:"fingerprint"`
 	Blocked     string         `json:"blocked,omitempty"` // reason the call must not run
+	BlockErr    error          `json:"-"`
 }
 
 // ActOutput is the raw tool result.

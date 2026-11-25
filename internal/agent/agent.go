@@ -20,6 +20,7 @@ import (
 	"github.com/apex-agent/apex/internal/metrics"
 	"github.com/apex-agent/apex/internal/providers"
 	"github.com/apex-agent/apex/internal/research"
+	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
 )
 
@@ -35,6 +36,8 @@ type Options struct {
 	MaxRepairs   int
 	MaxRetries   int
 	RetryBackoff time.Duration
+	TaskDeadline time.Duration // per-task execution deadline (0 = 30m)
+	Heartbeat    time.Duration // heartbeat interval for running tasks (0 = 10s)
 }
 
 // Agent owns task execution.
@@ -48,6 +51,7 @@ type Agent struct {
 	sandbox  *execution.Sandbox
 	research *research.Service
 	browser  *browser.Client
+	retr     *semantic.Retriever
 	opts     Options
 
 	queue   chan string
@@ -55,6 +59,7 @@ type Agent struct {
 	running map[string]*control
 	queued  map[string]bool
 	stopped atomic.Bool
+	hold    atomic.Value // non-empty string: no new task starts; running tasks pause at the next step boundary
 	wg      sync.WaitGroup
 	baseCtx context.Context
 	cancel  context.CancelFunc
@@ -68,15 +73,16 @@ type control struct {
 
 // Deps wires the agent's collaborators.
 type Deps struct {
-	Store    *memory.Store
-	Tools    *tools.Registry
-	LLM      LLM
-	Bus      *events.Bus
-	Metrics  *metrics.Registry
-	Log      *slog.Logger
-	Sandbox  *execution.Sandbox
-	Research *research.Service
-	Browser  *browser.Client
+	Store     *memory.Store
+	Tools     *tools.Registry
+	LLM       LLM
+	Bus       *events.Bus
+	Metrics   *metrics.Registry
+	Log       *slog.Logger
+	Sandbox   *execution.Sandbox
+	Research  *research.Service
+	Browser   *browser.Client
+	Retriever *semantic.Retriever
 }
 
 // New creates an agent and registers agent-level tools (llm.*, memory.lookup, research.gather, answer.compose, task.*).
@@ -93,6 +99,12 @@ func New(d Deps, opts Options) *Agent {
 	if opts.RetryBackoff <= 0 {
 		opts.RetryBackoff = 500 * time.Millisecond
 	}
+	if opts.TaskDeadline <= 0 {
+		opts.TaskDeadline = 30 * time.Minute
+	}
+	if opts.Heartbeat <= 0 {
+		opts.Heartbeat = 10 * time.Second
+	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
@@ -103,7 +115,7 @@ func New(d Deps, opts Options) *Agent {
 		d.Bus = events.New()
 	}
 	a := &Agent{store: d.Store, tools: d.Tools, llm: d.LLM, bus: d.Bus, metrics: d.Metrics, log: d.Log, sandbox: d.Sandbox,
-		research: d.Research, browser: d.Browser, opts: opts, queue: make(chan string, 1024), running: map[string]*control{}, queued: map[string]bool{}}
+		research: d.Research, browser: d.Browser, retr: d.Retriever, opts: opts, queue: make(chan string, 1024), running: map[string]*control{}, queued: map[string]bool{}}
 	a.registerAgentTools()
 	return a
 }
@@ -148,8 +160,8 @@ func (a *Agent) worker() {
 			a.mu.Lock()
 			delete(a.queued, id)
 			a.mu.Unlock()
-			if a.stopped.Load() {
-				continue // left in queued/resuming state; Start() of global run re-enqueues
+			if a.stopped.Load() || a.HoldReason() != "" {
+				continue // left in queued/resuming state; re-enqueued when the stop/hold is released
 			}
 			a.runTask(id)
 		}
@@ -199,13 +211,71 @@ func NewID() string {
 	return "t_" + hex.EncodeToString(b)
 }
 
+// ErrQueueFull is returned when the bounded task queue is full.
+var ErrQueueFull = errors.New("task queue is full; try again later")
+
+// HoldReason returns the active hold (global pause or resource protection), or "".
+func (a *Agent) HoldReason() string {
+	v, _ := a.hold.Load().(string)
+	return v
+}
+
+// Hold stops new tasks from starting and pauses running tasks at their next safe step boundary.
+// Tasks paused by a hold resume automatically when it is released.
+func (a *Agent) Hold(reason string) {
+	if reason == "" || a.HoldReason() == reason {
+		return
+	}
+	a.hold.Store(reason)
+	a.mu.Lock()
+	for _, c := range a.running {
+		c.reason.Store("hold: " + reason)
+		c.pause.Store(true)
+	}
+	a.mu.Unlock()
+	a.store.Audit("system", "hold", "", map[string]any{"reason": reason})
+	a.publish("global.hold", "", map[string]any{"reason": reason})
+}
+
+// ReleaseHold lifts a hold (only if its reason starts with prefix, when prefix is non-empty) and resumes held tasks.
+func (a *Agent) ReleaseHold(ctx context.Context, prefix string) bool {
+	cur := a.HoldReason()
+	if cur == "" || (prefix != "" && !strings.HasPrefix(cur, prefix)) {
+		return false
+	}
+	a.hold.Store("")
+	tasks, _ := a.store.ListTasks(ctx, memory.StatePaused, 500)
+	for _, t := range tasks {
+		if strings.HasPrefix(t.StateReason, "hold: ") {
+			_, _ = a.Resume(ctx, t.ID)
+		}
+	}
+	queued, _ := a.store.ListTasks(ctx, memory.StateQueued+","+memory.StateResuming, 500)
+	for i := len(queued) - 1; i >= 0; i-- {
+		a.enqueue(queued[i].ID)
+	}
+	a.store.Audit("system", "hold.release", "", map[string]any{"reason": cur})
+	a.publish("global.release", "", map[string]any{"reason": cur})
+	return true
+}
+
+// SetDeadlineForTest changes the deadline applied to newly submitted tasks.
+func (a *Agent) SetDeadlineForTest(d time.Duration) { a.opts.TaskDeadline = d }
+
+// QueueLen returns in-memory queue occupancy and capacity.
+func (a *Agent) QueueLen() (int, int) { return len(a.queue), cap(a.queue) }
+
 // Submit creates and enqueues a task.
 func (a *Agent) Submit(ctx context.Context, goal, lang, source string) (*memory.Task, error) {
 	goal = strings.TrimSpace(goal)
 	if goal == "" {
 		return nil, errors.New("goal is empty")
 	}
-	t := &memory.Task{ID: NewID(), Goal: goal, Lang: lang, Source: source, State: memory.StateQueued}
+	if len(a.queue) >= cap(a.queue)-1 {
+		return nil, ErrQueueFull
+	}
+	dl := time.Now().UTC().Add(a.opts.TaskDeadline).Format(time.RFC3339Nano)
+	t := &memory.Task{ID: NewID(), Goal: goal, Lang: lang, Source: source, State: memory.StateQueued, DeadlineAt: &dl}
 	if t.Lang == "" {
 		t.Lang = "auto"
 	}
@@ -214,7 +284,7 @@ func (a *Agent) Submit(ctx context.Context, goal, lang, source string) (*memory.
 	}
 	a.store.Audit("user", "task.create", t.ID, map[string]any{"source": source})
 	a.publish("task.created", t.ID, map[string]any{"goal": goal})
-	if !a.stopped.Load() {
+	if !a.stopped.Load() && a.HoldReason() == "" {
 		a.enqueue(t.ID)
 	}
 	return t, nil

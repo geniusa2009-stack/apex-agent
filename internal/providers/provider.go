@@ -40,6 +40,8 @@ type Request struct {
 	TaskType    string    `json:"task_type,omitempty"`
 	// Prefer optionally forces a provider name first (still falls back).
 	Prefer string `json:"prefer,omitempty"`
+	// Difficulty: simple|normal|hard. Simple favours fast/cheap models; hard favours capability.
+	Difficulty string `json:"difficulty,omitempty"`
 }
 
 // Response is a normalised chat response.
@@ -54,14 +56,55 @@ type Response struct {
 	Fallbacks    []string `json:"fallbacks,omitempty"`
 }
 
-// Capabilities describe what a provider/model is good at (0..1 scores).
+// Capabilities describe what a provider/model is good at (0..1 scores) plus operational limits.
 type Capabilities struct {
-	JSONMode  bool    `json:"json_mode"`
-	Code      float64 `json:"code"`
-	Reasoning float64 `json:"reasoning"`
-	Arabic    float64 `json:"arabic"`
-	Local     bool    `json:"local"`
+	JSONMode      bool    `json:"json_mode"`
+	Code          float64 `json:"code"`
+	Reasoning     float64 `json:"reasoning"`
+	Arabic        float64 `json:"arabic"`
+	Local         bool    `json:"local"`
+	ContextTokens int     `json:"context_tokens,omitempty"`
+	SpeedClass    string  `json:"speed_class,omitempty"` // fast|medium|slow
+	CostClass     string  `json:"cost_class,omitempty"`  // free|low|medium|high
 }
+
+// ModelCaps returns capability metadata for known models (scores are coarse priors; measured success rates refine routing).
+func ModelCaps(provider, model string) Capabilities {
+	m := strings.ToLower(model)
+	switch {
+	case provider == "groq" && strings.Contains(m, "70b"):
+		return Capabilities{JSONMode: true, Code: 0.82, Reasoning: 0.82, Arabic: 0.6, ContextTokens: 128000, SpeedClass: "fast", CostClass: "low"}
+	case provider == "groq":
+		return Capabilities{JSONMode: true, Code: 0.65, Reasoning: 0.6, Arabic: 0.45, ContextTokens: 128000, SpeedClass: "fast", CostClass: "low"}
+	case provider == "gemini" && strings.Contains(m, "pro"):
+		return Capabilities{JSONMode: true, Code: 0.9, Reasoning: 0.92, Arabic: 0.88, ContextTokens: 1000000, SpeedClass: "slow", CostClass: "medium"}
+	case provider == "gemini":
+		return Capabilities{JSONMode: true, Code: 0.85, Reasoning: 0.85, Arabic: 0.85, ContextTokens: 1000000, SpeedClass: "medium", CostClass: "low"}
+	case provider == "cohere":
+		return Capabilities{JSONMode: true, Code: 0.72, Reasoning: 0.76, Arabic: 0.8, ContextTokens: 256000, SpeedClass: "medium", CostClass: "medium"}
+	case strings.Contains(m, "coder"):
+		return Capabilities{JSONMode: true, Code: 0.6, Reasoning: 0.4, Arabic: 0.3, Local: true, ContextTokens: 32768, SpeedClass: "medium", CostClass: "free"}
+	case strings.Contains(m, "llama3") || strings.Contains(m, "llama-3"):
+		return Capabilities{JSONMode: true, Code: 0.45, Reasoning: 0.5, Arabic: 0.35, Local: true, ContextTokens: 8192, SpeedClass: "slow", CostClass: "free"}
+	case strings.Contains(m, "mistral"):
+		return Capabilities{JSONMode: true, Code: 0.4, Reasoning: 0.45, Arabic: 0.3, Local: true, ContextTokens: 32768, SpeedClass: "slow", CostClass: "free"}
+	case provider == "ollama":
+		return Capabilities{JSONMode: true, Code: 0.5, Reasoning: 0.45, Arabic: 0.3, Local: true, ContextTokens: 8192, SpeedClass: "medium", CostClass: "free"}
+	}
+	return Capabilities{JSONMode: true, Code: 0.6, Reasoning: 0.6, Arabic: 0.5, ContextTokens: 32000, SpeedClass: "medium", CostClass: "medium"}
+}
+
+// EstimateTokens is a conservative token estimate for a request (≈3.5 chars/token; Arabic is denser in tokens).
+func EstimateTokens(req Request) int {
+	n := len(req.System)
+	for _, m := range req.Messages {
+		n += len(m.Content)
+	}
+	return n*10/35 + maxTokens(req)
+}
+
+// ErrInvalidRequest marks a request rejected for intrinsic reasons (not worth retrying on other providers).
+var ErrInvalidRequest = errors.New("request rejected as invalid")
 
 // Provider is the adapter interface every backend implements.
 type Provider interface {

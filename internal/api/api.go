@@ -8,12 +8,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/apex-agent/apex/internal/memory"
 	"github.com/apex-agent/apex/internal/metrics"
 	"github.com/apex-agent/apex/internal/providers"
+	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -47,6 +51,8 @@ type Server struct {
 	ChatWait       time.Duration
 	Started        time.Time
 	Runtimes       func(ctx context.Context) (map[string]any, error)
+	Retriever      *semantic.Retriever
+	MinFreeDiskMB  int64
 }
 
 // ErrorBody is the consistent error envelope.
@@ -86,6 +92,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/stop", s.globalStop)
 	mux.HandleFunc("POST /api/v1/start", s.globalStart)
 	mux.HandleFunc("GET /api/v1/providers", s.providers)
+	mux.HandleFunc("POST /api/v1/providers/{name}/enable", s.providerToggle(true))
+	mux.HandleFunc("POST /api/v1/providers/{name}/disable", s.providerToggle(false))
+	mux.HandleFunc("POST /api/v1/pause", s.globalPause)
+	mux.HandleFunc("POST /api/v1/resume", s.globalResume)
+	mux.HandleFunc("POST /api/v1/browser/disconnect", s.browserControl("disconnect"))
+	mux.HandleFunc("POST /api/v1/browser/reconnect", s.browserControl("reconnect"))
+	mux.HandleFunc("GET /api/v1/insights", s.insights)
+	mux.HandleFunc("GET /api/v1/resources", s.resources)
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/metrics", s.metrics)
 	mux.HandleFunc("GET /api/v1/tools", s.listTools)
@@ -258,6 +272,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		text = req.Goal
 	}
 	t, err := s.Agent.Submit(r.Context(), text, req.Lang, "chat")
+	if errors.Is(err, agent.ErrQueueFull) {
+		writeErr(w, 503, "queue_full", err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, "submit_failed", err.Error())
 		return
@@ -299,6 +317,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		text = req.Message
 	}
 	t, err := s.Agent.Submit(r.Context(), text, req.Lang, "api")
+	if errors.Is(err, agent.ErrQueueFull) {
+		writeErr(w, 503, "queue_full", err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, 500, "submit_failed", err.Error())
 		return
@@ -411,7 +433,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{
 		"status": status, "version": Version, "uptime_s": int(time.Since(s.Started).Seconds()), "go": runtime.Version(),
 		"database": map[string]any{"ok": dbOK, "disk_free_mb": free, "last_write_error": s.Store.LastError()}, "browser": bh, "browser_ok": berr == nil && bh["connected"] == true,
-		"providers_available": s.Router.AnyAvailable(), "global_stop": s.Agent.Stopped(), "running_tasks": s.Agent.RunningTasks(),
+		"providers_available": s.Router.AnyAvailable(), "global_stop": s.Agent.Stopped(), "running_tasks": s.Agent.RunningTasks(), "hold": s.Agent.HoldReason(),
 		"memory": s.Store.Stats(ctx),
 	}
 	if s.Runtimes != nil {
@@ -466,6 +488,70 @@ func (s *Server) toolExecutions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"executions": ex})
 }
 
+func (s *Server) providerToggle(enabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		if !s.Router.SetEnabled(name, enabled) {
+			writeErr(w, 404, "not_found", "unknown provider "+name)
+			return
+		}
+		_ = s.Store.SetProviderEnabled(r.Context(), name, enabled)
+		s.Store.Audit("user", map[bool]string{true: "provider.enable", false: "provider.disable"}[enabled], name, nil)
+		writeJSON(w, 200, map[string]any{"providers": s.Router.Statuses()})
+	}
+}
+
+func (s *Server) globalPause(w http.ResponseWriter, r *http.Request) {
+	s.Agent.Hold("global pause by user")
+	writeJSON(w, 200, map[string]any{"hold": s.Agent.HoldReason()})
+}
+
+func (s *Server) globalResume(w http.ResponseWriter, r *http.Request) {
+	released := s.Agent.ReleaseHold(r.Context(), "global pause")
+	writeJSON(w, 200, map[string]any{"released": released, "hold": s.Agent.HoldReason()})
+}
+
+func (s *Server) browserControl(op string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		out, err := s.Browser.Control(r.Context(), op)
+		if err != nil {
+			writeErr(w, 502, "browser_error", err.Error())
+			return
+		}
+		s.Store.Audit("user", "browser."+op, "", nil)
+		writeJSON(w, 200, out)
+	}
+}
+
+func (s *Server) insights(w http.ResponseWriter, r *http.Request) {
+	out := s.Store.Insights(r.Context())
+	out["recovery_policy"] = agent.RecoveryPolicy
+	out["note"] = "Statistics guide strategy selection (routing, retrieval, repairs). Storing outcomes does not retrain any model."
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) resources(w http.ResponseWriter, r *http.Request) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	var ru syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &ru)
+	ql, qc := s.Agent.QueueLen()
+	browserProcs := 0
+	if out, err := exec.CommandContext(r.Context(), "pgrep", "-f", "Chrome for Testing|chrome-headless-shell").Output(); err == nil {
+		browserProcs = len(strings.Fields(string(out)))
+	}
+	free := s.Store.DiskFreeMB()
+	writeJSON(w, 200, map[string]any{
+		"disk_free_mb": free, "disk_min_free_mb": s.MinFreeDiskMB, "disk_ok": free < 0 || free >= s.MinFreeDiskMB,
+		"db_size_mb": math.Round(s.Store.DBSizeMB()*10) / 10, "db_last_write_error": s.Store.LastError(),
+		"heap_mb": ms.HeapAlloc >> 20, "sys_mb": ms.Sys >> 20, "goroutines": runtime.NumGoroutine(),
+		"cpu_user_s": float64(ru.Utime.Sec) + float64(ru.Utime.Usec)/1e6, "cpu_sys_s": float64(ru.Stime.Sec) + float64(ru.Stime.Usec)/1e6,
+		"queue":         map[string]any{"in_memory": ql, "capacity": qc, "persisted_waiting": s.Store.QueueDepth(r.Context())},
+		"running_tasks": s.Agent.RunningTasks(), "hold": s.Agent.HoldReason(), "global_stop": s.Agent.Stopped(),
+		"browser_processes": browserProcs, "providers_available": s.Router.AnyAvailable(),
+	})
+}
+
 // ---------------- Memory ----------------
 
 func (s *Server) memorySearch(w http.ResponseWriter, r *http.Request) {
@@ -479,6 +565,15 @@ func (s *Server) memorySearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if r.URL.Query().Get("semantic") == "1" && s.Retriever != nil {
+		matches, err := s.Retriever.Search(r.Context(), r.URL.Query().Get("category"), q, limit, semantic.DefaultOptions)
+		if err != nil {
+			writeErr(w, 500, "db_error", err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"query": q, "matches": matches, "embeddings": s.Retriever.Embedder != nil})
+		return
+	}
 	hits, err := s.Store.Search(r.Context(), q, limit)
 	if err != nil {
 		writeErr(w, 500, "db_error", err.Error())

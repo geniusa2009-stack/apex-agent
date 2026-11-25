@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -27,9 +28,10 @@ var ErrNotFound = errors.New("not found")
 
 // Store wraps the SQLite database.
 type Store struct {
-	db      *sql.DB
-	path    string
-	lastErr atomic.Value
+	db         *sql.DB
+	path       string
+	lastErr    atomic.Value
+	failWrites atomic.Int64
 }
 
 // SetLastError records the most recent persistence failure (reported by /health).
@@ -155,15 +157,17 @@ type Task struct {
 	CreatedAt   string          `json:"created_at"`
 	UpdatedAt   string          `json:"updated_at"`
 	CompletedAt *string         `json:"completed_at,omitempty"`
+	HeartbeatAt *string         `json:"heartbeat_at,omitempty"`
+	DeadlineAt  *string         `json:"deadline_at,omitempty"`
 }
 
-const taskCols = `id, goal, lang, intent, state, state_reason, checkpoint, result, result_meta, source, created_at, updated_at, completed_at`
+const taskCols = `id, goal, lang, intent, state, state_reason, checkpoint, result, result_meta, source, created_at, updated_at, completed_at, heartbeat_at, deadline_at`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	t := &Task{}
 	var cp, meta string
-	var completed sql.NullString
-	if err := sc.Scan(&t.ID, &t.Goal, &t.Lang, &t.Intent, &t.State, &t.StateReason, &cp, &t.Result, &meta, &t.Source, &t.CreatedAt, &t.UpdatedAt, &completed); err != nil {
+	var completed, hb, dl sql.NullString
+	if err := sc.Scan(&t.ID, &t.Goal, &t.Lang, &t.Intent, &t.State, &t.StateReason, &cp, &t.Result, &meta, &t.Source, &t.CreatedAt, &t.UpdatedAt, &completed, &hb, &dl); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -173,6 +177,12 @@ func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	t.ResultMeta = json.RawMessage(meta)
 	if completed.Valid {
 		t.CompletedAt = &completed.String
+	}
+	if hb.Valid {
+		t.HeartbeatAt = &hb.String
+	}
+	if dl.Valid {
+		t.DeadlineAt = &dl.String
 	}
 	return t, nil
 }
@@ -190,8 +200,8 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) error {
 	if len(t.ResultMeta) == 0 {
 		t.ResultMeta = json.RawMessage(`{}`)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
-		t.ID, t.Goal, t.Lang, t.Intent, t.State, t.StateReason, string(t.Checkpoint), t.Result, string(t.ResultMeta), t.Source, t.CreatedAt, t.UpdatedAt)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)`,
+		t.ID, t.Goal, t.Lang, t.Intent, t.State, t.StateReason, string(t.Checkpoint), t.Result, string(t.ResultMeta), t.Source, t.CreatedAt, t.UpdatedAt, t.DeadlineAt)
 	return err
 }
 
@@ -237,8 +247,14 @@ func placeholders(vals []string, args *[]any) string {
 	return strings.Join(ph, ",")
 }
 
+// InjectWriteFailures makes the next n UpdateTask calls fail as if the disk were full (tests / chaos drills).
+func (s *Store) InjectWriteFailures(n int) { s.failWrites.Store(int64(n)) }
+
 // UpdateTask persists mutable task fields.
 func (s *Store) UpdateTask(ctx context.Context, t *Task) error {
+	if s.failWrites.Load() > 0 && s.failWrites.Add(-1) >= 0 {
+		return errors.New("database or disk is full (13) [injected]")
+	}
 	t.UpdatedAt = now()
 	var completed any
 	if Terminal(t.State) {
@@ -257,6 +273,30 @@ func (s *Store) UpdateTask(ctx context.Context, t *Task) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// Heartbeat marks a running task as alive.
+func (s *Store) Heartbeat(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE tasks SET heartbeat_at=? WHERE id=?`, now(), id)
+	return err
+}
+
+// QueueDepth counts queued/resuming tasks.
+func (s *Store) QueueDepth(ctx context.Context) int {
+	var n int
+	s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE state IN ('queued','resuming')`).Scan(&n)
+	return n
+}
+
+// DBSizeMB returns the database file size including the WAL.
+func (s *Store) DBSizeMB() float64 {
+	var total int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if st, err := os.Stat(s.path + suffix); err == nil {
+			total += st.Size()
+		}
+	}
+	return float64(total) / (1 << 20)
 }
 
 // ---------------- Steps ----------------
@@ -499,6 +539,11 @@ type Solution struct {
 	TaskID           string          `json:"task_id"`
 	Notes            string          `json:"notes"`
 	Invalidated      bool            `json:"invalidated"`
+	TrustLevel       string          `json:"trust_level"`
+	NormalizedIntent string          `json:"normalized_intent,omitempty"`
+	KeyTerms         string          `json:"key_terms,omitempty"`
+	ReuseCount       int             `json:"reuse_count"`
+	ReuseFailures    int             `json:"reuse_failures"`
 	Sources          []string        `json:"sources,omitempty"`
 	CreatedAt        string          `json:"created_at"`
 	UpdatedAt        string          `json:"updated_at"`
@@ -542,14 +587,27 @@ func (s *Store) SaveSolution(ctx context.Context, sol *Solution) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO solutions(fingerprint, category, input_description, solution, outcome, verified, validation_result, evidence, context, duration_ms, provider, model, confidence, reusable, task_id, notes, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if sol.TrustLevel == "" || (!sol.Verified && (sol.TrustLevel == TrustTested || sol.TrustLevel == TrustExternal)) {
+		sol.TrustLevel = TrustUnverified
+		if sol.Verified {
+			sol.TrustLevel = TrustTested
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO solutions(fingerprint, category, input_description, solution, outcome, verified, validation_result, evidence, context, duration_ms, provider, model, confidence, reusable, task_id, notes, created_at, updated_at, trust_level, normalized_intent, key_terms)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sol.Fingerprint, sol.Category, sol.InputDescription, sol.Solution, sol.Outcome, boolInt(sol.Verified), orJSON(sol.ValidationResult), orJSON(sol.Evidence), orJSON(sol.Context),
-		sol.DurationMS, sol.Provider, sol.Model, sol.Confidence, boolInt(sol.Reusable), nullable(sol.TaskID), sol.Notes, ts, ts)
+		sol.DurationMS, sol.Provider, sol.Model, sol.Confidence, boolInt(sol.Reusable), nullable(sol.TaskID), sol.Notes, ts, ts, sol.TrustLevel, sol.NormalizedIntent, sol.KeyTerms)
 	if err != nil {
 		return err
 	}
 	sol.ID, _ = res.LastInsertId()
+	if sol.Verified {
+		// A newer verified solution for the same task supersedes older trusted ones (kept for audit, never reused).
+		if _, err := tx.ExecContext(ctx, `UPDATE solutions SET trust_level=?, superseded_by=?, reusable=0, updated_at=? WHERE fingerprint=? AND id<>? AND trust_level IN (?,?)`,
+			TrustSuperseded, sol.ID, ts, sol.Fingerprint, sol.ID, TrustTested, TrustExternal); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts(owner_table, owner_id, category, body) VALUES('solutions', ?, ?, ?)`,
 		sol.ID, sol.Category, sol.InputDescription+"\n"+truncate(sol.Solution, 4000)); err != nil {
 		return err
@@ -568,14 +626,15 @@ func (s *Store) SaveSolution(ctx context.Context, sol *Solution) error {
 	return tx.Commit()
 }
 
-const solCols = `id, fingerprint, category, input_description, solution, outcome, verified, validation_result, evidence, context, duration_ms, provider, model, confidence, reusable, COALESCE(task_id,''), notes, invalidated, created_at, updated_at`
+const solCols = `id, fingerprint, category, input_description, solution, outcome, verified, validation_result, evidence, context, duration_ms, provider, model, confidence, reusable, COALESCE(task_id,''), notes, invalidated, created_at, updated_at, trust_level, normalized_intent, key_terms, reuse_count, reuse_failures`
 
 func scanSolution(sc interface{ Scan(...any) error }) (*Solution, error) {
 	sol := &Solution{}
 	var verified, reusable, invalid int
 	var vr, ev, cx string
 	if err := sc.Scan(&sol.ID, &sol.Fingerprint, &sol.Category, &sol.InputDescription, &sol.Solution, &sol.Outcome, &verified, &vr, &ev, &cx,
-		&sol.DurationMS, &sol.Provider, &sol.Model, &sol.Confidence, &reusable, &sol.TaskID, &sol.Notes, &invalid, &sol.CreatedAt, &sol.UpdatedAt); err != nil {
+		&sol.DurationMS, &sol.Provider, &sol.Model, &sol.Confidence, &reusable, &sol.TaskID, &sol.Notes, &invalid, &sol.CreatedAt, &sol.UpdatedAt,
+		&sol.TrustLevel, &sol.NormalizedIntent, &sol.KeyTerms, &sol.ReuseCount, &sol.ReuseFailures); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -606,7 +665,7 @@ func (s *Store) GetSolution(ctx context.Context, id int64) (*Solution, error) {
 
 // FindExact returns non-invalidated solutions with the exact fingerprint, best first.
 func (s *Store) FindExact(ctx context.Context, fingerprint string) ([]*Solution, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+solCols+` FROM solutions WHERE fingerprint=? AND invalidated=0 ORDER BY verified DESC, outcome='success' DESC, id DESC LIMIT 10`, fingerprint)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+solCols+` FROM solutions WHERE fingerprint=? AND invalidated=0 AND trust_level NOT IN ('rejected','superseded') ORDER BY verified DESC, outcome='success' DESC, id DESC LIMIT 10`, fingerprint)
 	if err != nil {
 		return nil, err
 	}
@@ -713,6 +772,7 @@ type SolutionPatch struct {
 	Notes       *string `json:"notes"`
 	Invalidated *bool   `json:"invalidated"`
 	Reusable    *bool   `json:"reusable"`
+	TrustLevel  *string `json:"trust_level"`
 }
 
 // PatchSolution applies a user correction. Reusable can only be set for verified solutions.
@@ -735,9 +795,23 @@ func (s *Store) PatchSolution(ctx context.Context, id int64, p SolutionPatch) (*
 	}
 	if sol.Invalidated {
 		sol.Reusable = false
+		sol.TrustLevel = TrustRejected
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE solutions SET notes=?, invalidated=?, reusable=?, updated_at=? WHERE id=?`,
-		sol.Notes, boolInt(sol.Invalidated), boolInt(sol.Reusable), now(), id)
+	if p.TrustLevel != nil {
+		switch *p.TrustLevel {
+		case TrustExternal, TrustTested:
+			if !sol.Verified {
+				return nil, ErrUnverifiedEvidence
+			}
+		case TrustUnverified, TrustRejected, TrustSuperseded:
+			sol.Reusable = false
+		default:
+			return nil, fmt.Errorf("unknown trust level %q", *p.TrustLevel)
+		}
+		sol.TrustLevel = *p.TrustLevel
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE solutions SET notes=?, invalidated=?, reusable=?, trust_level=?, updated_at=? WHERE id=?`,
+		sol.Notes, boolInt(sol.Invalidated), boolInt(sol.Reusable), sol.TrustLevel, now(), id)
 	return sol, err
 }
 

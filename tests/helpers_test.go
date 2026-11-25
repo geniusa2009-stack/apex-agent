@@ -61,6 +61,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 	cfg.DashboardDir = ""
 	cfg.APIToken = o.token
 	cfg.Workers = 2
+	cfg.EmbedModel = "none" // deterministic tests: no live embedding calls
 	fb := newFakeBrowser()
 	t.Cleanup(fb.srv.Close)
 	cfg.BrowserURL = fb.srv.URL
@@ -187,10 +188,12 @@ type fakeBrowser struct {
 	// notFoundNames: targets by accessible name that "don't exist" (text locator works).
 	notFoundNames map[string]bool
 	actDelay      time.Duration
+	failNext      map[string]int // path → number of injected failures ("503" crash)
+	dropNext      map[string]int // path → number of dropped connections (network failure)
 }
 
 func newFakeBrowser() *fakeBrowser {
-	fb := &fakeBrowser{notFoundNames: map[string]bool{}}
+	fb := &fakeBrowser{notFoundNames: map[string]bool{}, failNext: map[string]int{}, dropNext: map[string]int{}}
 	fb.srv = httptest.NewServer(http.HandlerFunc(fb.handle))
 	return fb
 }
@@ -200,7 +203,29 @@ func (fb *fakeBrowser) actCount() int { fb.mu.Lock(); defer fb.mu.Unlock(); retu
 func (fb *fakeBrowser) handle(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	json.NewDecoder(r.Body).Decode(&body)
+	fb.mu.Lock()
+	drop := fb.dropNext[r.URL.Path] > 0
+	if drop {
+		fb.dropNext[r.URL.Path]--
+	}
+	crash := fb.failNext[r.URL.Path] > 0
+	if crash {
+		fb.failNext[r.URL.Path]--
+	}
+	fb.mu.Unlock()
+	if drop {
+		if hj, ok := w.(http.Hijacker); ok {
+			conn, _, _ := hj.Hijack()
+			conn.Close() // simulated network failure
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
+	if crash {
+		w.WriteHeader(503)
+		json.NewEncoder(w).Encode(map[string]any{"code": "browser_disconnected", "message": "injected browser crash"})
+		return
+	}
 	write := func(status int, v any) { w.WriteHeader(status); json.NewEncoder(w).Encode(v) }
 	switch r.URL.Path {
 	case "/v1/health":
