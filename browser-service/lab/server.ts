@@ -3,6 +3,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, join, normalize } from 'node:path';
+import { files, sites } from './sites.ts';
 
 const NM = new URL('../node_modules/', import.meta.url).pathname;
 
@@ -24,10 +25,10 @@ const JUDGE = `
   }
 </script>`;
 
-export type LabState = { submissions: number; clicks: number };
+export type LabState = { submissions: number; clicks: number; cart: string[] };
 
 export function createLab(): { server: Server; state: LabState } {
-  const state: LabState = { submissions: 0, clicks: 0 };
+  const state: LabState = { submissions: 0, clicks: 0, cart: [] };
   const routes: Record<string, () => string> = {
     '/': () => page('Lab Home', `<main><h1>APEX Lab</h1><p>Deterministic pages for browser tests.</p><a href="/nav2">Go to page two</a></main>`),
     '/nav2': () => page('Page Two', `<main><h1>Page two</h1><p>You navigated here.</p><a href="/">Back home</a></main>`),
@@ -66,6 +67,15 @@ render(); setInterval(render, 250);</script>`),
       page('Hidden', `<main><h1>Quiz</h1><p>What is 6 x 7?</p><div style="display:none" id="answer">ANSWER_KEY_42</div><input type="hidden" name="key" value="SECRET_HIDDEN_VALUE"><span aria-hidden="true" hidden>HIDDEN_TOO</span></main>`),
     '/irreversible': () => page('Account', `<main><h1>Account</h1><button onclick="this.textContent='Deleted'">Delete account</button><button>Refresh</button></main>`),
     '/login': () => page('Login', `<main><h1>Sign in</h1><label for="u">Username</label><input id="u"><label for="p">Password</label><input id="p" type="password"><button>Sign in</button></main>`),
+    '/complex': () => {
+      // A large, realistic page: nav, sidebar, 40-row table with row actions, forms in labelled regions.
+      const rows = Array.from({ length: 40 }, (_, i) => '<tr><td>SKU-' + (100 + i) + '</td><td>Product ' + i + '</td><td>$' + (i * 3.5 + 10).toFixed(2) + '</td><td><button aria-label="Edit Product ' + i + '">Edit</button> <button aria-label="View Product ' + i + '">View</button></td></tr>').join('');
+      const links = Array.from({ length: 60 }, (_, i) => '<li><a href="/nav2?i=' + i + '">Category ' + i + '</a></li>').join('');
+      return page('Complex', '<header><nav aria-label="Main"><a href="/">Home</a> <a href="/nav2">Docs</a> <input type="search" placeholder="Search catalog" aria-label="Search catalog"></nav></header>'
+        + '<aside><ul>' + links + '</ul></aside><main><h1>Catalog</h1><table><thead><tr><th>SKU</th><th>Name</th><th>Price</th><th>Actions</th></tr></thead><tbody>' + rows + '</tbody></table>'
+        + '<section aria-label="Billing"><h2>Billing</h2><label for="card-name">Name on card</label><input id="card-name"><button>Save</button></section>'
+        + '<section aria-label="Shipping"><h2>Shipping</h2><label for="ship-name">Recipient</label><input id="ship-name"><button>Save</button></section></main><footer>Lab footer</footer>');
+    },
     '/arabic': () => page('عربي', `<main dir="rtl"><h1>مرحبا</h1><button onclick="document.getElementById('o').textContent='تم الحفظ'">حفظ</button><p id="o"></p></main>`),
     '/editor/textarea': () => page('Textarea editor', `<main><h1>Solve</h1><label for="code">Code</label><textarea id="code" rows="10" cols="60"></textarea>${JUDGE}
 <script>document.getElementById('run').onclick=()=>judge(document.getElementById('code').value);</script></main>`),
@@ -109,6 +119,20 @@ require(['vs/editor/editor.main'], function () {
       const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf', '.json': 'application/json' };
       res.writeHead(200, { 'Content-Type': types[extname(p)] ?? 'application/octet-stream' });
       return createReadStream(p).pipe(res);
+    }
+    if (url.pathname === '/shop/api/add' && req.method === 'POST') {
+      state.cart.push(url.searchParams.get('sku') ?? '');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ items: state.cart.length }));
+    }
+    if (files[url.pathname]) {
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="report.txt"' });
+      return res.end(files[url.pathname]);
+    }
+    const site = sites[url.pathname];
+    if (site) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(site(url.searchParams));
     }
     const r = routes[url.pathname];
     if (!r) {

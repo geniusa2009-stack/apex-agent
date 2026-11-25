@@ -1,21 +1,39 @@
-// Persistent browser runtime: one Chromium process (or CDP attachment), reusable contexts/pages, health checks and recovery.
+// Persistent browser runtime: one Chromium process (or CDP attachment to the user's browser), reusable contexts,
+// multiple tabs per session, health checks and recovery.
+import { mkdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Dialog, Download, Page } from 'playwright';
 import { MUTATION_COUNTER } from './observe.ts';
-import type { ObservationCache } from './observe.ts';
+import type { Descriptor, ObservationCache } from './observe.ts';
+import { LocatorCache } from './resolve.ts';
 import { ApiError, Metrics, config, ms, now } from './util.ts';
+
+export type DialogRecord = { type: string; message: string; action: 'accepted' | 'dismissed'; at: number };
+export type DownloadRecord = { url: string; filename: string; path?: string; status: 'saved' | 'blocked' | 'failed'; at: number };
 
 export type Session = {
   id: string;
   context: BrowserContext;
-  page: Page;
-  lastUrl: string;
+  pages: Page[];
+  active: number;
+  page: Page; // = pages[active]
+  lastUrls: string[];
   crashed: boolean;
   queue: Promise<unknown>;
   pending: number;
   cache: ObservationCache;
+  refs: Map<string, Descriptor>;
+  locators: LocatorCache;
   done: Map<string, Record<string, unknown>>; // idempotency results
+  dialogPolicy: 'accept' | 'dismiss';
+  dialogs: DialogRecord[];
+  allowDownload: boolean;
+  downloads: DownloadRecord[];
+  restore: { urls: string[]; active: string }; // updated only on navigation/tab changes, never on teardown
 };
+
+export const lastUrlOf = (s: Session): string => s.lastUrls[s.active] ?? '';
 
 export type Activity = { action: string; strategy: string; wait: string; startedAt: number };
 
@@ -29,6 +47,7 @@ export class BrowserRuntime {
   lastError = '';
   paused = false;
   stopped = false;
+  detached = false; // explicit user disconnect: do not auto-reconnect
   current?: Activity;
   lastActionMs = 0;
   startedAt = Date.now();
@@ -38,8 +57,8 @@ export class BrowserRuntime {
   headless = config.headless;
   cdpUrl = config.cdpUrl;
 
-  /** Return a connected browser, launching/attaching (or recovering) once. Concurrent callers share the same start. */
   async ensureBrowser(): Promise<Browser> {
+    if (this.detached) throw new ApiError(503, 'browser_detached', 'browser was disconnected by the user; reconnect to continue');
     if (this.browser?.isConnected()) return this.browser;
     if (this.starting) return this.starting;
     this.starting = this.start().finally(() => (this.starting = undefined));
@@ -65,7 +84,7 @@ export class BrowserRuntime {
           }
         });
         this.browser = b;
-        if (wasRunning) {
+        if (wasRunning && this.sessions.size > 0) {
           this.recoveries++;
           await this.restoreSessions();
         }
@@ -73,16 +92,15 @@ export class BrowserRuntime {
       } catch (err) {
         lastErr = err;
         this.lastError = err instanceof Error ? err.message.split('\n')[0] : String(err);
-        // bounded exponential backoff between launch/attach attempts
-        await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
+        await new Promise((r) => setTimeout(r, 200 * 2 ** attempt)); // bounded exponential backoff
       }
     }
     throw new ApiError(503, 'browser_disconnected', `could not start/attach browser: ${this.lastError}`, { cause: String(lastErr) });
   }
 
   private async newContext(b: Browser): Promise<BrowserContext> {
-    // In CDP mode reuse the user's default context (visible), otherwise an isolated one.
-    const ctx = this.cdpUrl && b.contexts().length > 0 ? b.contexts()[0] : await b.newContext({ viewport: { width: 1280, height: 860 } });
+    // CDP: reuse the user's default (authenticated) context; cookies/tokens are never read by APEX.
+    const ctx = this.cdpUrl && b.contexts().length > 0 ? b.contexts()[0] : await b.newContext({ viewport: { width: 1280, height: 860 }, acceptDownloads: true });
     await ctx.addInitScript(MUTATION_COUNTER);
     try {
       await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -92,41 +110,117 @@ export class BrowserRuntime {
     return ctx;
   }
 
-  private async newPage(s: Pick<Session, 'context'>): Promise<Page> {
-    const page = await s.context.newPage();
-    return page;
-  }
-
-  private wirePage(s: Session): void {
-    s.page.on('crash', () => {
+  private addPage(s: Session, page: Page): void {
+    if (s.pages.includes(page)) return;
+    s.pages.push(page);
+    s.lastUrls.push('');
+    page.on('crash', () => {
       s.crashed = true;
       this.lastError = `page crashed in session ${s.id}`;
     });
-    s.page.on('framenavigated', (f) => {
-      if (f === s.page.mainFrame()) {
+    page.on('framenavigated', (f) => {
+      if (f !== page.mainFrame()) return;
+      const i = s.pages.indexOf(page);
+      if (page === s.page) {
         s.cache = {};
-        if (f.url() !== 'about:blank') s.lastUrl = f.url();
       }
+      if (i >= 0 && f.url() !== 'about:blank') s.lastUrls[i] = f.url();
+      this.snapshotRestore(s);
+    });
+    page.on('dialog', (d: Dialog) => void this.handleDialog(s, d));
+    page.on('download', (d: Download) => void this.handleDownload(s, d));
+    page.on('close', () => {
+      const i = s.pages.indexOf(page);
+      if (i < 0) return;
+      s.pages.splice(i, 1);
+      s.lastUrls.splice(i, 1);
+      if (s.pages.length === 0) return;
+      if (s.active >= s.pages.length) s.active = s.pages.length - 1;
+      s.page = s.pages[s.active];
     });
   }
 
-  /** After a crash/disconnect, recreate contexts/pages and return to the last known URL. */
+  snapshotRestore(s: Session): void {
+    if (!this.browser?.isConnected() || s.crashed) return;
+    const urls = s.pages.map((p) => p.url()).filter((u) => u && u !== 'about:blank');
+    if (urls.length) s.restore = { urls, active: s.page?.url() && s.page.url() !== 'about:blank' ? s.page.url() : urls[0] };
+  }
+
+  private wireContext(s: Session, ctx: BrowserContext): void {
+    // New tabs opened by the page (target=_blank, window.open) join the session.
+    ctx.on('page', (p) => {
+      if (s.context === ctx) this.addPage(s, p);
+    });
+  }
+
+  /** Native dialogs (alert/confirm/prompt/beforeunload): dismissed unless the triggering action was approved. */
+  private async handleDialog(s: Session, d: Dialog): Promise<void> {
+    const accept = d.type() === 'alert' || s.dialogPolicy === 'accept';
+    s.dialogs.push({ type: d.type(), message: d.message().slice(0, 300), action: accept ? 'accepted' : 'dismissed', at: Date.now() });
+    if (s.dialogs.length > 50) s.dialogs.shift();
+    await (accept ? d.accept() : d.dismiss()).catch(() => {});
+  }
+
+  /** Downloads are saved only when the current action explicitly allowed them (user-authorised task). */
+  private async handleDownload(s: Session, d: Download): Promise<void> {
+    const rec: DownloadRecord = { url: d.url(), filename: basename(d.suggestedFilename()).replace(/[^\w.\- ]+/g, '_'), status: 'blocked', at: Date.now() };
+    s.downloads.push(rec);
+    if (s.downloads.length > 50) s.downloads.shift();
+    if (!s.allowDownload) {
+      await d.cancel().catch(() => {});
+      return;
+    }
+    try {
+      const dir = join(config.artifactsDir, 'downloads');
+      mkdirSync(dir, { recursive: true });
+      const path = join(dir, `${Date.now()}-${rec.filename}`);
+      await d.saveAs(path);
+      rec.path = path;
+      rec.status = 'saved';
+    } catch {
+      rec.status = 'failed';
+    }
+  }
+
+  private async freshSession(id: string, b: Browser): Promise<Session> {
+    const context = await this.newContext(b);
+    const s: Session = {
+      id, context, pages: [], active: 0, page: undefined as unknown as Page, lastUrls: [], crashed: false, queue: Promise.resolve(), pending: 0,
+      cache: {}, refs: new Map(), locators: new LocatorCache(), done: new Map(), dialogPolicy: 'dismiss', dialogs: [], allowDownload: false, downloads: [],
+      restore: { urls: [], active: '' },
+    };
+    this.wireContext(s, context);
+    const page = await context.newPage();
+    this.addPage(s, page);
+    s.page = page;
+    s.active = s.pages.indexOf(page);
+    return s;
+  }
+
   private async restoreSessions(): Promise<void> {
     const b = this.browser!;
     for (const s of this.sessions.values()) {
       const t0 = now();
-      s.context = await this.newContext(b);
-      s.page = await this.newPage(s);
-      this.wirePage(s);
-      s.crashed = false;
-      s.cache = {};
-      if (s.lastUrl) {
+      const activeUrl = s.restore.active || lastUrlOf(s);
+      const urls = s.restore.urls.length ? s.restore.urls : s.lastUrls.filter(Boolean);
+      const keep = s.restore;
+      const fresh = await this.freshSession(s.id, b);
+      Object.assign(s, { context: fresh.context, pages: fresh.pages, active: 0, page: fresh.page, lastUrls: fresh.lastUrls, crashed: false, cache: {}, refs: new Map(), restore: keep });
+      this.wireContext(s, fresh.context);
+      // Restore every tab (active one first) so a recoverable crash does not lose the workflow position.
+      const order = [activeUrl, ...urls.filter((u) => u !== activeUrl)].filter(Boolean);
+      for (let i = 0; i < order.length; i++) {
         try {
-          await s.page.goto(s.lastUrl, { waitUntil: 'domcontentloaded', timeout: config.timeouts.navigate });
+          const p = i === 0 ? s.page : await s.context.newPage();
+          this.addPage(s, p);
+          await p.goto(order[i], { waitUntil: 'domcontentloaded', timeout: config.timeouts.navigate });
         } catch (err) {
           this.lastError = `restore navigation failed: ${(err as Error).message.split('\n')[0]}`;
         }
       }
+      s.active = 0;
+      s.page = s.pages[0];
+      this.snapshotRestore(s);
       this.metrics.observe('browser.recovery', ms(t0));
     }
   }
@@ -136,30 +230,69 @@ export class BrowserRuntime {
     const b = await this.ensureBrowser();
     let s = this.sessions.get(id);
     if (!s) {
-      const context = await this.newContext(b);
-      const page = await context.newPage();
-      s = { id, context, page, lastUrl: '', crashed: false, queue: Promise.resolve(), pending: 0, cache: {}, done: new Map() };
-      this.wirePage(s);
+      s = await this.freshSession(id, b);
       this.sessions.set(id, s);
       return s;
     }
     if (s.crashed || s.page.isClosed()) {
       const t0 = now();
+      const url = lastUrlOf(s) || s.restore.active;
       try {
         await Promise.race([s.page.close().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
-        s.page = await this.newPage(s);
+        const p = await s.context.newPage();
+        this.addPage(s, p);
+        s.active = s.pages.indexOf(p);
+        s.page = p;
       } catch {
-        s.context = await this.newContext(b);
-        s.page = await this.newPage(s);
+        const fresh = await this.freshSession(id, b);
+        Object.assign(s, { context: fresh.context, pages: fresh.pages, active: 0, page: fresh.page, lastUrls: fresh.lastUrls });
+        this.wireContext(s, fresh.context);
       }
-      this.wirePage(s);
       s.crashed = false;
       s.cache = {};
+      s.refs = new Map();
       this.recoveries++;
-      if (s.lastUrl) await s.page.goto(s.lastUrl, { waitUntil: 'domcontentloaded', timeout: config.timeouts.navigate }).catch(() => {});
+      if (url) await s.page.goto(url, { waitUntil: 'domcontentloaded', timeout: config.timeouts.navigate }).catch(() => {});
       this.metrics.observe('browser.recovery', ms(t0));
     }
     return s;
+  }
+
+  // ---- tabs ----
+  async openTab(s: Session, url?: string): Promise<number> {
+    const p = await s.context.newPage();
+    this.addPage(s, p);
+    this.switchTab(s, s.pages.indexOf(p));
+    if (url) await p.goto(url, { waitUntil: 'domcontentloaded', timeout: config.timeouts.navigate });
+    return s.active;
+  }
+
+  switchTab(s: Session, index: number): void {
+    if (index < 0 || index >= s.pages.length) throw new ApiError(404, 'no_tab', `no tab ${index} (have ${s.pages.length})`);
+    s.active = index;
+    s.page = s.pages[index];
+    s.cache = {};
+    s.refs = new Map();
+    this.snapshotRestore(s);
+    void s.page.bringToFront().catch(() => {});
+  }
+
+  async closeTab(s: Session, index: number): Promise<void> {
+    if (s.pages.length <= 1) throw new ApiError(409, 'last_tab', 'cannot close the last tab of a session');
+    const p = s.pages[index];
+    if (!p) throw new ApiError(404, 'no_tab', `no tab ${index}`);
+    await p.close();
+    this.switchTab(s, Math.min(s.active, s.pages.length - 1));
+    this.snapshotRestore(s);
+  }
+
+  async tabs(s: Session): Promise<{ index: number; url: string; title: string; active: boolean }[]> {
+    return Promise.all(
+      s.pages.map(async (p, i) => ({
+        index: i, url: p.url(), active: i === s.active,
+        title: await Promise.race([p.title().catch(() => ''), new Promise<string>((r) => setTimeout(() => r(''), 300))]),
+      })),
+    );
   }
 
   /** Run a state-changing operation through the session's sequential queue. */
@@ -194,9 +327,26 @@ export class BrowserRuntime {
 
   stop(): void {
     this.stopped = true;
-    // Release paused waiters so they observe the stop and reject.
     const w = this.resumeWaiters.splice(0);
     w.forEach((r) => r());
+  }
+
+  /** User-requested disconnect: closes our pages (launch) or detaches from the user's browser (CDP); stays detached. */
+  async disconnect(): Promise<void> {
+    for (const s of this.sessions.values()) this.snapshotRestore(s);
+    this.detached = true;
+    const b = this.browser;
+    this.browser = undefined;
+    for (const s of this.sessions.values()) s.crashed = true;
+    if (!b) return;
+    if (this.cdpUrl) for (const s of this.sessions.values()) for (const p of [...s.pages]) await p.close().catch(() => {});
+    await b.close().catch(() => {});
+  }
+
+  async reconnect(): Promise<void> {
+    this.detached = false;
+    await this.ensureBrowser();
+    for (const id of this.sessions.keys()) await this.session(id);
   }
 
   startHealthChecks(): void {
@@ -205,10 +355,9 @@ export class BrowserRuntime {
     this.healthTimer.unref();
   }
 
-  /** Probe the browser and pages; proactively recover a disconnected browser when sessions exist. */
   async healthCheck(): Promise<Record<string, unknown>> {
     const result: Record<string, unknown> = { connected: !!this.browser?.isConnected() };
-    if (!this.browser?.isConnected() && this.sessions.size > 0 && !this.starting) {
+    if (!this.detached && !this.browser?.isConnected() && this.sessions.size > 0 && !this.starting) {
       try {
         await this.ensureBrowser();
         result.recovered = true;
@@ -229,20 +378,22 @@ export class BrowserRuntime {
 
   async status(): Promise<Record<string, unknown>> {
     const def = this.sessions.get('default');
-    let title = '';
     let url = '';
-    if (def && !def.crashed && !def.page.isClosed()) {
+    let tabs: { title: string }[] = [];
+    if (def && !def.crashed && !def.page.isClosed() && this.browser?.isConnected()) {
       url = def.page.url();
-      title = await Promise.race([def.page.title().catch(() => ''), new Promise<string>((r) => setTimeout(() => r(''), 300))]);
+      tabs = await this.tabs(def);
     }
     return {
       connected: !!this.browser?.isConnected(),
+      detached: this.detached,
       mode: this.mode,
       headless: this.headless,
       browser_version: this.browser?.version() ?? null,
-      sessions: [...this.sessions.values()].map((s) => ({ id: s.id, url: s.crashed ? s.lastUrl : s.page.url(), pending: s.pending, crashed: s.crashed })),
+      sessions: [...this.sessions.values()].map((s) => ({ id: s.id, url: s.crashed ? lastUrlOf(s) : s.page.url(), tabs: s.pages.length, pending: s.pending, crashed: s.crashed })),
+      tabs,
       current_url: url,
-      title,
+      title: def ? tabs[def.active]?.title ?? '' : '',
       current_action: this.current?.action ?? null,
       current_strategy: this.current?.strategy ?? null,
       current_wait: this.current?.wait ?? null,
@@ -252,6 +403,7 @@ export class BrowserRuntime {
       recoveries: this.recoveries,
       paused: this.paused,
       stopped: this.stopped,
+      locator_cache: def ? { hits: def.locators.hits, misses: def.locators.misses } : null,
       uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
     };
   }
@@ -261,20 +413,18 @@ export class BrowserRuntime {
     const b = this.browser;
     this.browser = undefined;
     this.sessions.clear();
-    if (b) await (this.cdpUrl ? b.close().catch(() => {}) : b.close().catch(() => {}));
+    if (b) await b.close().catch(() => {});
   }
 
-  /** Test hook: crash the whole browser process via the official CDP Browser.crash command. */
   async crashBrowser(): Promise<void> {
     const b = this.browser;
     if (!b) return;
     const gone = new Promise<void>((r) => b.once('disconnected', () => r()));
     const cdp = await b.newBrowserCDPSession();
-    void cdp.send('Browser.crash').catch(() => {}); // never resolves: the process dies
+    void cdp.send('Browser.crash').catch(() => {});
     await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]);
   }
 
-  /** Test hook: crash one page's renderer via CDP Page.crash. */
   async crashPage(id = 'default'): Promise<void> {
     const s = this.sessions.get(id);
     if (!s) return;

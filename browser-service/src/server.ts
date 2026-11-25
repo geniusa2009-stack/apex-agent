@@ -1,7 +1,7 @@
 // APEX browser service: localhost-only HTTP API over a persistent Playwright runtime.
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { act, editor, navigate, observe, screenshot } from './actions.ts';
+import { act, editor, extract, history, navigate, observe, screenshot, tabs, visualOp } from './actions.ts';
 import { BrowserRuntime } from './runtime.ts';
 import { ApiError, classify, config } from './util.ts';
 
@@ -33,6 +33,10 @@ export function createApp(rt: BrowserRuntime): Server {
     'POST /v1/act': (b) => act(rt, b),
     'POST /v1/editor': (b) => editor(rt, b),
     'POST /v1/screenshot': (b) => screenshot(rt, b),
+    'POST /v1/history': (b) => history(rt, b),
+    'POST /v1/tabs': (b) => tabs(rt, b),
+    'POST /v1/extract': (b) => extract(rt, b),
+    'POST /v1/visual': (b) => visualOp(rt, b),
     'GET /v1/health': async () => rt.status(),
     'GET /v1/metrics': async () => ({ metrics: rt.metrics.snapshot() }),
     'POST /v1/control': async (b) => {
@@ -41,7 +45,9 @@ export function createApp(rt: BrowserRuntime): Server {
         case 'resume': rt.resume(); break;
         case 'stop': rt.stop(); break;
         case 'recover': await rt.healthCheck(); await rt.session(b.session); break;
-        default: throw new ApiError(422, 'invalid_request', 'op must be pause|resume|stop|recover');
+        case 'disconnect': await rt.disconnect(); break;
+        case 'reconnect': await rt.reconnect(); break;
+        default: throw new ApiError(422, 'invalid_request', 'op must be pause|resume|stop|recover|disconnect|reconnect');
       }
       return { ok: true, ...(await rt.status()) };
     },

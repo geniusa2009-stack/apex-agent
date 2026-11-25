@@ -69,6 +69,10 @@ await measure('act click with expectation (validation errors)', N, () =>
 await measure('act click delayed element (/dynamic, 400ms appearance)', 20, () =>
   post('/v1/act', { action: 'click', target: { role: 'button', name: 'Load more' }, expect: { text_visible: 'Loaded!' } }),
   'includes the page\'s own 400 ms delay', () => post('/v1/navigate', { url: lab + '/dynamic', force: true }));
+await post('/v1/navigate', { url: lab + '/complex', force: true });
+await measure('observe full (complex page: 40-row table, 60 links)', N, () => post('/v1/observe', { mode: 'full' }));
+await measure('act hover by accessible name only (no role)', N, () => post('/v1/act', { action: 'hover', target: { name: 'View Product 37' } }), 'name to role resolution cost');
+await measure('act fill by label in a large page', N, (i) => post('/v1/act', { action: 'fill', target: { label: 'Recipient' }, value: 'R' + i }));
 await post('/v1/navigate', { url: lab + '/editor/textarea', force: true });
 await measure('editor set + verify (textarea)', 50, (i) => post('/v1/editor', { op: 'set', code: `def solve():\n    return ${i}\n` }));
 await post('/v1/navigate', { url: lab + '/editor/monaco', force: true });
@@ -101,6 +105,6 @@ const md = [
   ...browserMetrics.map((m: any) => `| ${m.name} | ${m.count} | ${m.p50_ms} | ${m.p95_ms} | ${m.p99_ms} |`),
   '',
 ].join('\n');
-writeFileSync(new URL('../../docs/BENCHMARKS.md', import.meta.url), md);
+writeFileSync(new URL('../../docs/' + (process.env.BENCH_OUT ?? 'BENCHMARKS.md'), import.meta.url), md);
 console.log('wrote docs/BENCHMARKS.md');
 process.exit(0);
