@@ -415,6 +415,10 @@ export function NavigationPanel({ lang }: { lang: Lang }) {
         <dt>{t(lang, 'navTransition')}</dt>
         <dd className="small wrap" dir="ltr">{st?.last_transition ? `${st.last_transition.how} → ${st.last_transition.to}${st.last_transition.verified ? ' ✓' : ''}` : '—'}</dd>
         <dt>{t(lang, 'navTaskState')}</dt><dd>{st?.task_state || '—'}</dd>
+        <dt>{t(lang, 'navLastAction')}</dt>
+        <dd className={(() => { const a = st?.actions?.at(-1); return a?.state === 'verified' ? 'okc' : a?.state === 'failed' ? 'badc' : 'muted'; })()} dir="auto">
+          {(() => { const a = st?.actions?.at(-1); return a ? `${a.kind} ${a.target} → ${a.state}${a.reaction_ms !== undefined ? ` (${a.reaction_ms} ms${a.late ? ', late' : ''})` : ''}` : '—'; })()}
+        </dd>
       </dl>
       {st && st.history.length > 0 && (
         <ul className="timeline">

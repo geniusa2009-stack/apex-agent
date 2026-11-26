@@ -110,7 +110,7 @@ Used by `apexd`. Requests carrying a browser `Origin` header are rejected.
 | `POST /v1/navigate` | `{url, session?, wait_until?: commit\|domcontentloaded\|load\|networkidle, timeout_ms?, force?}` |
 | `POST /v1/observe` | `{session?, mode?: full\|incremental, max_text?, include_aria?}` |
 | `POST /v1/act` | `{action, target?: {role,name,label,placeholder,text,test_id,css,exact,nth}, value?, expect?: {url_contains,text_visible,element_visible,element_hidden}, approved?, idempotency_key?, timeout_ms?}` |
-| `POST /v1/editor` | `{op: detect\|read\|set\|submit, code?, editor?: {type,index}, submit_target?, result_expect?}` |
+| `POST /v1/editor` | `{op: detect\|read\|set\|submit, code?, editor?: {type,index}, replace?, submit_target?, result_expect?}`. A non-empty editor is replaced only with `replace: true` (else `409 replace_not_authorized`); results carry `previous_content` and `stable`. |
 | `POST /v1/screenshot` | `{full_page?}` → `{path}` |
 | `POST /v1/control` | `{op: pause\|resume\|stop\|recover\|disconnect\|reconnect}` (`crash` exists only with `BROWSER_TEST_HOOKS=1`, for benchmarks) |
 | `POST /v1/extract` | `{within?: heading, contains?: text}`: visible text of a section, or around a term |

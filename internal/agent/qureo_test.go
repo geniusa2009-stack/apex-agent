@@ -366,3 +366,26 @@ func TestQureoProgressExposesLiveWorkflowState(t *testing.T) {
 		t.Errorf("stage strip = %v", v.Stages)
 	}
 }
+
+// A run with no verdict (the platform answers later, or only after another control) must not trigger a repair that
+// overwrites the entered program.
+func TestQureoNoVerdictIsNotRepaired(t *testing.T) {
+	a := qureoAgent(t, nil)
+	p := planner.Build(planner.Understand("QUREO"))
+	cp := &Checkpoint{Understanding: planner.Understand("QUREO"), Plan: p, Outputs: map[string]map[string]any{}}
+	var verify planner.PlanStep
+	for _, s := range p.Steps {
+		if s.Tool == "qureo.verify" {
+			verify = s
+		}
+	}
+	for _, st := range []string{"ATTEMPTED", "UNVERIFIED"} {
+		if steps, why := qureoRepair(cp, verify, ActOutput{Output: map[string]any{"status": st, "verdict": "unknown", "feedback": "59"}}, VerifyOutput{Kind: "qureo_verdict"}); steps != nil {
+			t.Fatalf("%s triggered a repair (%s)", st, why)
+		}
+	}
+	if steps, _ := qureoRepair(cp, verify, ActOutput{Output: map[string]any{"status": "FAILED", "verdict": "failure", "feedback": "Wrong output"}}, VerifyOutput{Kind: "qureo_verdict"}); steps == nil {
+		t.Fatal("an explicit platform failure must still be repaired")
+	}
+	_ = a
+}

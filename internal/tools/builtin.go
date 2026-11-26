@@ -257,6 +257,7 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		}})
 	r.Register(&Tool{Name: "browser.editor", Description: "Detect a code editor (Monaco, CodeMirror, textarea, contenteditable), set its content through normal input, verify it, or read it.",
 		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("operation", "detect", "set", "read"), "code": Str("code to enter", 200000),
+			"replace": Bool("authorize replacing content already in the editor (its previous content is returned)"),
 			"session": Str("", 64), "target": targetSchema()}),
 		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/editor")})
 	r.Register(&Tool{Name: "browser.history", Description: "Go back, forward or reload in the active tab.",

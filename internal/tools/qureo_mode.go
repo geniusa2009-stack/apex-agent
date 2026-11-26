@@ -562,7 +562,8 @@ func registerQureoMode(r *Registry, d Deps) {
 					"selection_hash": selectionHash(code), "evidence": asMap(ev), "url_before": bs.URL, "url_after": as.URL,
 					"visible_success": as.Success, "visible_errors": as.Errors}, nil
 			}
-			body := map[string]any{"op": "set", "code": code, "session": session}
+			// Entering the solution into the exercise's own editor is the authorized replacement of its content.
+			body := map[string]any{"op": "set", "code": code, "session": session, "replace": true}
 			if ed := editorTarget(mapArg(c.Args, "editor")); ed != nil {
 				body["editor"] = ed
 			}

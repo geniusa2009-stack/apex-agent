@@ -41,7 +41,17 @@ export type NavState = {
   strategy: string; target: string; failed_interactions: number; failed_total?: number; recovery: string; outcome: string;
   last_transition: { from: string; to: string; at: string; verified: boolean; how: string } | null;
   task_state: string; history: Attempt[]; updated_at: string;
+  actions?: ActionRecord[];
 };
+
+/** Lifecycle of one interaction. "unknown" means no reaction was seen yet: never treated as failure. */
+export type ActionState = 'pending' | 'verified' | 'failed' | 'unknown';
+export type ActionRecord = {
+  id: string; kind: string; target: string; state: ActionState; started_at: string; settled_at?: string;
+  evidence: string; reaction_ms?: number; late?: boolean;
+};
+// pre-action snapshots kept for late settling (not persisted: they belong to the live page)
+const actionPre = new Map<string, { fp: Fingerprint; local: string; url: string; target: TargetSpec; session: string }>();
 
 const states = new Map<string, NavState>();
 let navStore: JsonStore<{ states: Record<string, NavState> }> | undefined;
@@ -188,6 +198,14 @@ export async function inspect(page: Page): Promise<Inspection> {
 
 // ---------------- DISCOVER ----------------
 
+/** The page's real window size. In CDP mode (the user's own browser) Playwright has no viewport size, so it must be
+ *  read from the page; a fixed fallback made visible controls near the bottom look off-screen. */
+async function realViewport(page: Page): Promise<{ width: number; height: number }> {
+  const v = page.viewportSize();
+  if (v) return v;
+  return page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => ({ width: 1280, height: 720 }));
+}
+
 type Found = {
   locator: Locator; frame: Frame; matches: number; visible: boolean; box: Box | null; in_viewport: boolean;
   obscured_by: string; disabled: boolean; owner: number; hidden_by: string; desc: string;
@@ -224,7 +242,7 @@ async function discover(page: Page, t: TargetSpec): Promise<Found | null> {
         const c = loc.nth(i);
         const vis = await c.isVisible().catch(() => false);
         const b = vis || anchor ? await c.boundingBox().catch(() => null) : null;
-        const vp = page.viewportSize() ?? { width: 1280, height: 720 };
+        const vp = (await realViewport(page));
         let score = (vis ? 2 : 0) + (b && b.y >= 0 && b.y + b.height <= vp.height ? 1 : 0);
         if (anchor && b) {
           // distance in page space; a control below its anchor (Run under the editor) is preferred over one above it
@@ -279,7 +297,7 @@ async function discover(page: Page, t: TargetSpec): Promise<Found | null> {
       if (!info) continue;
       const bb = info.proxy ? null : await pick.boundingBox().catch(() => null);
       const box = info.proxy ? { x: info.rect.x, y: info.rect.y, width: info.rect.w, height: info.rect.h } : bb;
-      const vp = page.viewportSize() ?? { width: 1280, height: 720 };
+      const vp = (await realViewport(page));
       const inView = !!box && box.y >= 0 && box.y + box.height <= vp.height && box.x >= 0 && box.x + box.width <= vp.width;
       return { locator: pick, frame, matches: n, visible: !info.hidden, box: box ? { x: box.x, y: box.y, w: box.width, h: box.height } : null, in_viewport: inView,
         obscured_by: info.obscured, disabled: info.disabled, owner: frame === page.mainFrame() ? info.owner : 0, hidden_by: info.hidden, desc: info.desc };
@@ -524,6 +542,11 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
     }
     if (f && !f.visible) {
       if (revealTries++ >= 2) return done('blocked', `target exists but stays hidden (${f.hidden_by})`, f, 'reveal');
+      // A control that is hidden right now may simply not be shown yet (async UI): give it a moment first.
+      if (await f.locator.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false)) {
+        log({ phase: 'wait', strategy: 'wait_until_visible', detail: 'the control became visible', diagnosis: 'target was not shown yet' });
+        continue;
+      }
       const kind = await revealHidden(f);
       if (!kind) {
         log({ phase: 'recover', strategy: 'reveal', detail: `hidden by ${f.hidden_by}; no expander found`, diagnosis: 'target hidden' });
@@ -695,12 +718,74 @@ type Fingerprint = { url: string; nodes: number; text: number; hash: number };
 async function fingerprint(page: Page): Promise<Fingerprint> {
   return page
     .evaluate(() => {
-      const t = document.body?.innerText || '';
+      // text plus selection state: choosing an option often changes only a hidden input's checked state or aria flags
+      const sel = Array.from(document.querySelectorAll('input:checked,[aria-checked=true],[aria-selected=true],[aria-pressed=true]'))
+        .map((e) => (e as HTMLInputElement).id || (e as HTMLInputElement).name + '=' + (e as HTMLInputElement).value || e.tagName).join('|');
+      const t = (document.body?.innerText || '') + '\u0000' + sel;
       let h = 0;
       for (let i = 0; i < t.length; i += 7) h = (h * 31 + t.charCodeAt(i)) | 0;
+      for (let i = 0; i < sel.length; i++) h = (h * 31 + sel.charCodeAt(i)) | 0;
       return { url: location.href, nodes: document.getElementsByTagName('*').length, text: t.length, hash: h };
     })
     .catch(() => ({ url: page.url(), nodes: -1, text: -1, hash: 0 }));
+}
+
+/** The target's own UI state: classes and ARIA/data state of it and three ancestors, plus a linked input's checked
+ *  state. A selection that only toggles a class (a highlighted option) changes this even when the text does not. */
+async function localState(loc: Locator): Promise<string> {
+  return loc.evaluate((el) => {
+    const parts: string[] = [];
+    for (let n: Element | null = el, i = 0; n && i < 4; i++, n = n.parentElement) {
+      const h = n as HTMLElement;
+      parts.push(`${h.className}|${['aria-selected', 'aria-checked', 'aria-pressed', 'aria-expanded', 'aria-current', 'data-state', 'data-selected'].map((a) => h.getAttribute(a) ?? '').join(',')}`);
+      const ctl = (h.tagName === 'LABEL' ? (h as HTMLLabelElement).control : null) as HTMLInputElement | null;
+      if (ctl) parts.push(`ctl:${ctl.checked}`);
+    }
+    return parts.join('/');
+  }, undefined, { timeout: 1000 }).catch(() => 'detached');
+}
+
+/** Wait for the page to react to an action: a change of URL, text, selection state, node count, or the target's own
+ *  state, within `appearMs`; then wait until DOM mutations go quiet. A late reaction is still a reaction. */
+async function awaitReaction(page: Page, loc: Locator | null, fp0: Fingerprint, local0: string, appearMs: number): Promise<{ changed: boolean; first_ms: number; fp: Fingerprint; effect: string }> {
+  const t0 = now();
+  let fp = fp0;
+  while (ms(t0) < appearMs) {
+    await sleep(100);
+    fp = await fingerprint(page);
+    let effect = '';
+    if (fp.url !== fp0.url) effect = `navigated to ${fp.url}`;
+    else if (fp.hash !== fp0.hash || fp.nodes !== fp0.nodes) effect = 'page changed';
+    else if (loc && (await localState(loc)) !== local0) effect = 'target state changed';
+    if (effect) {
+      const first = ms(t0);
+      // let the reaction finish: mutation counter stable for 300 ms (bounded)
+      let last = -1, stableSince = now();
+      const q0 = now();
+      while (ms(q0) < 3000) {
+        const v = await page.evaluate(() => (window as unknown as { __apexObs?: { v: number } }).__apexObs?.v ?? 0).catch(() => -2);
+        if (v !== last) { last = v; stableSince = now(); }
+        else if (ms(stableSince) >= 300) break;
+        await sleep(100);
+      }
+      return { changed: true, first_ms: Math.round(first), fp: await fingerprint(page), effect };
+    }
+  }
+  return { changed: false, first_ms: -1, fp, effect: 'no visible reaction yet' };
+}
+
+function beginAction(st: NavState | undefined, kind: string, target: string): ActionRecord {
+  const a: ActionRecord = { id: `act_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, kind, target, state: 'pending', started_at: new Date().toISOString(), evidence: '' };
+  if (st) {
+    st.actions = [...(st.actions ?? []), a].slice(-30);
+    update(st, {});
+  }
+  return a;
+}
+
+function settleAction(st: NavState | undefined, a: ActionRecord, state: ActionState, evidence: string, reaction_ms?: number) {
+  Object.assign(a, { state, evidence: evidence.slice(0, 300), settled_at: new Date().toISOString(), ...(reaction_ms !== undefined && reaction_ms >= 0 ? { reaction_ms } : {}) });
+  if (st) update(st, {});
 }
 
 /** Arm a one-shot capture listener so we know whether a click actually reached the element. */
@@ -735,20 +820,27 @@ async function elementState(loc: Locator): Promise<{ checked: boolean | null; ex
 
 export type InteractResult = {
   outcome: Outcome; reason: string; target: string; action: InteractAction; method: string; methods_tried: { method: string; delivered: boolean; effect: string; error?: string }[];
+  lifecycle?: ActionRecord;
   reach: Omit<ReachResult, 'found'>; transition: { from: string; to: string; navigated: boolean; changed: boolean }; duration_ms: number;
 };
 
-export async function interact(page: Page, t: TargetSpec, action: InteractAction, opts: { value?: string; approved?: boolean; timeout_ms?: number; st?: NavState } = {}): Promise<InteractResult> {
+export async function interact(page: Page, t: TargetSpec, action: InteractAction, opts: { value?: string; approved?: boolean; timeout_ms?: number; st?: NavState; verify_ms?: number; session?: string } = {}): Promise<InteractResult> {
   const t0 = now();
   const desc = t.name ?? t.text ?? t.css ?? '?';
   if (!opts.approved && (action === 'click' || action === 'tab') && isIrreversible(desc)) throw new ApiError(409, 'approval_required', `"${desc}" looks irreversible; approval required`);
   const r = await reach(page, t, { timeout_ms: opts.timeout_ms ?? 30000, st: opts.st });
   const { found, ...reachOut } = r;
   const fp0 = await fingerprint(page);
-  const res = (outcome: Outcome, reason: string, method: string, tried: InteractResult['methods_tried'], fp1?: Fingerprint): InteractResult => ({
-    outcome, reason, target: desc, action, method, methods_tried: tried, reach: reachOut,
+  const lifecycle = beginAction(opts.st, action, desc);
+  const appearMs = Math.max(500, Math.min(opts.verify_ms ?? 4000, 30000));
+  let reactionMs: number | undefined;
+  const res = (outcome: Outcome, reason: string, method: string, tried: InteractResult['methods_tried'], fp1?: Fingerprint): InteractResult => {
+    settleAction(opts.st, lifecycle, outcome === 'completed' || outcome === 'no_action_needed' ? 'verified' : outcome === 'unknown' ? 'unknown' : 'failed', reason, reactionMs);
+    return {
+    lifecycle, outcome, reason, target: desc, action, method, methods_tried: tried, reach: reachOut,
     transition: { from: fp0.url, to: fp1?.url ?? fp0.url, navigated: !!fp1 && fp1.url !== fp0.url, changed: !!fp1 && (fp1.url !== fp0.url || fp1.hash !== fp0.hash || fp1.nodes !== fp0.nodes) }, duration_ms: ms(t0),
-  });
+    };
+  };
   if (r.outcome === 'not_found' || r.outcome === 'blocked' || r.outcome === 'unknown') return res(r.outcome, r.reason, 'none', []);
   if (r.via === 'visual' && r.visual) {
     // Only on-screen: verify what is under the fresh coordinates, then use a real mouse click.
@@ -764,6 +856,9 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   if (found.disabled) return res('blocked', 'the element is disabled on the page', 'none', []);
   const loc = found.locator;
   const s0 = await elementState(loc);
+  const local0 = await localState(loc);
+  actionPre.set(lifecycle.id, { fp: fp0, local: local0, url: fp0.url, target: t, session: opts.session ?? 'default' });
+  if (actionPre.size > 60) actionPre.delete(actionPre.keys().next().value as string);
   // Already in the desired state: nothing to do (never toggle it back).
   if (action === 'check' && s0.checked === true) return res('no_action_needed', 'already checked', 'none', []);
   if (action === 'uncheck' && s0.checked === false) return res('no_action_needed', 'already unchecked', 'none', []);
@@ -804,19 +899,27 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
     }
   }
   const verify = async (): Promise<{ ok: boolean; effect: string; fp: Fingerprint }> => {
-    await settle(page, 1500);
-    const fp = await fingerprint(page);
+    if (action === 'check' || action === 'uncheck') {
+      // poll the state itself: a slow re-render must not read as a failed toggle
+      const want = action === 'check';
+      const t1 = now();
+      let st1 = await elementState(loc);
+      while (st1.checked !== want && ms(t1) < appearMs) { await sleep(100); st1 = await elementState(loc); }
+      reactionMs = Math.round(ms(t1));
+      return { ok: st1.checked === want, effect: `checked=${st1.checked}`, fp: await fingerprint(page) };
+    }
+    const rx = await awaitReaction(page, loc, fp0, local0, appearMs);
+    if (rx.changed) reactionMs = rx.first_ms;
+    const fp = rx.fp;
     // After a navigation the clicked element is gone: the new page is the evidence, not the old element.
     if (fp.url !== fp0.url) return { ok: action === 'click' || action === 'tab' || action === 'expand', effect: `navigated to ${fp.url}`, fp };
     const s1 = await elementState(loc);
     switch (action) {
-      case 'check': return { ok: s1.checked === true, effect: `checked=${s1.checked}`, fp };
-      case 'uncheck': return { ok: s1.checked === false, effect: `checked=${s1.checked}`, fp };
       case 'expand': return { ok: s1.expanded === 'true' || s1.open === true || fp.hash !== fp0.hash, effect: `expanded=${s1.expanded} open=${s1.open}`, fp };
       case 'tab': return { ok: s1.selected === 'true' || fp.hash !== fp0.hash, effect: `selected=${s1.selected}`, fp };
       default: {
-        const changed = fp.url !== fp0.url || fp.hash !== fp0.hash || fp.nodes !== fp0.nodes || s1.checked !== s0.checked || s1.expanded !== s0.expanded;
-        return { ok: changed, effect: changed ? (fp.url !== fp0.url ? `navigated to ${fp.url}` : 'page changed') : 'no visible change', fp };
+        const changed = rx.changed || s1.checked !== s0.checked || s1.expanded !== s0.expanded;
+        return { ok: changed, effect: changed ? rx.effect : `no visible reaction within ${appearMs} ms`, fp };
       }
     }
   };
@@ -825,6 +928,8 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   // element or up to three ancestors. Locked lesson cards are plain text in a plain box: they get one real click to be
   // sure, and when nothing changes they are reported as blocked instead of being retried with timeouts.
   const interactive = await loc.evaluate((el) => {
+    // inside a label (of a hidden radio/checkbox), link, button or interactive role at any depth
+    if (el.closest('a[href],button,label,summary,[role=button],[role=link],[role=radio],[role=option],[role=checkbox],[role=tab],[role=menuitem],[onclick]')) return true;
     for (let n: Element | null = el, i = 0; n && i < 4; i++, n = n.parentElement) {
       const h = n as HTMLElement;
       if (h.matches('a[href],button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[onclick]')) return true;
@@ -836,9 +941,9 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   if (!interactive && action === 'click') {
     const b = await loc.boundingBox().catch(() => null);
     if (b) await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
-    const v = await (async () => { await settle(page, 1200); return fingerprint(page); })();
-    const changed = v.url !== fp0.url || v.hash !== fp0.hash || v.nodes !== fp0.nodes;
-    if (changed) return res('completed', 'clicked a plain element; the page changed', 'mouse', [{ method: 'mouse', delivered: true, effect: 'page changed' }], v);
+    const rx = await awaitReaction(page, loc, fp0, local0, Math.min(appearMs, 1500));
+    const v = rx.fp;
+    if (rx.changed) { reactionMs = rx.first_ms; return res('completed', `clicked a plain element; ${rx.effect}`, 'mouse', [{ method: 'mouse', delivered: true, effect: rx.effect }], v); }
     return res('blocked', 'the element is not an interactive control (no link, button, role, handler or pointer cursor) and a real click changed nothing: likely locked or display-only', 'mouse',
       [{ method: 'mouse', delivered: true, effect: 'no visible change' }], v);
   }
@@ -908,7 +1013,7 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
     }
     // The click reached the element but nothing visible happened: pressing again could repeat a real action
     // (e.g. skip a question), so stop with "unknown" instead of trying another method.
-    if (delivered && !isToggle && action === 'click') return res('unknown', 'the click reached the element but the page showed no change', m.name, tried, v.fp);
+    if (delivered && !isToggle && action === 'click') return res('unknown', `the click reached the element; no reaction within ${appearMs} ms yet (pending: settle the action later; not a failure)`, m.name, tried, v.fp);
   }
   if (coveredBy && !tried.some((x) => x.delivered)) {
     // Nothing could reach the element: the page itself keeps it covered (typically a locked lesson). Report the block.
@@ -953,12 +1058,29 @@ export async function discoverForward(page: Page): Promise<{ name: string; role:
 
 // ---------------- HTTP op ----------------
 
-type Body = { session?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe'; nth?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
+type Body = { session?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe' | 'settle'; nth?: number; action_id?: string; verify_ms?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
 
 export async function nav(rt: BrowserRuntime, body: Body) {
   const s = await rt.session(body.session);
   const st = stateOf(s);
   if (body.op === 'state') return { state: st };
+  if (body.op === 'settle') {
+    // Re-check an action whose reaction was not seen yet. Only evidence changes its state; time alone never fails it.
+    const a = (st.actions ?? []).find((x) => x.id === body.action_id);
+    if (!a) throw new ApiError(404, 'no_action', `no action ${body.action_id}`);
+    const pre = actionPre.get(a.id);
+    if (a.state === 'verified' || a.state === 'failed' || !pre) return { action: a, state: st };
+    const page = s.page;
+    let loc: Locator | null = null;
+    if (page.url() === pre.url) {
+      const f = await discover(page, pre.target).catch(() => null);
+      loc = f?.locator ?? null;
+    }
+    const rx = await awaitReaction(page, loc, pre.fp, pre.local, Math.max(500, Math.min(body.timeout_ms ?? 5000, 30000)));
+    if (rx.changed) settleAction(st, a, 'verified', `late reaction: ${rx.effect}`, Math.round(Date.now() - Date.parse(a.started_at)));
+    if (rx.changed) a.late = true;
+    return { action: a, state: st };
+  }
   if (body.op === 'describe') {
     // Diagnostics: what an element really is (tag, classes, attributes, ancestors, markup) — read-only.
     const t = body.target ?? {};
@@ -1009,7 +1131,7 @@ export async function nav(rt: BrowserRuntime, body: Body) {
           out = { ...rest, box: found?.box ?? null, matches: found?.matches ?? 0, element: found?.desc ?? '', obscured_by: found?.obscured_by ?? '', disabled: found?.disabled ?? false };
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else if (body.op === 'interact') {
-          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st });
+          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st, verify_ms: body.verify_ms, session: s.id });
           out = r;
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else {

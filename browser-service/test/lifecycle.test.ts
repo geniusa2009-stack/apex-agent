@@ -1,0 +1,134 @@
+// Action lifecycle and verification infrastructure: delayed reactions (never failure by time), selection-only state,
+// late controls, editor preservation/clearing/integrity, re-rendering, interrupted requests without duplication.
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, beforeEach, describe, test } from 'node:test';
+import { createLab } from '../lab/server.ts';
+import { BrowserRuntime } from '../src/runtime.ts';
+import { createApp } from '../src/server.ts';
+
+let lab = '';
+let api = '';
+let rt: BrowserRuntime;
+const servers: import('node:http').Server[] = [];
+async function listen(server: import('node:http').Server): Promise<string> {
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  servers.push(server);
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+async function post(path: string, body: unknown, signal?: AbortSignal) {
+  const res = await fetch(api + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  return { status: res.status, json: (await res.json()) as any };
+}
+const open = (p: string) => post('/v1/navigate', { url: lab + p, force: true });
+const clicks = async (): Promise<string[]> => (await (await fetch(lab + '/navlab/api/state')).json()).clicks;
+
+before(async () => {
+  lab = await listen(createLab().server);
+  rt = new BrowserRuntime();
+  rt.headless = true;
+  api = await listen(createApp(rt, { stateDir: mkdtempSync(join(tmpdir(), 'apex-life-')) }));
+});
+after(async () => {
+  await rt.close();
+  for (const s of servers) s.closeAllConnections?.(), s.close();
+});
+beforeEach(async () => {
+  await fetch(lab + '/navlab/api/reset');
+});
+
+describe('action lifecycle', () => {
+  test('a reaction 2.5 s after the click is verified, with its reaction time', async () => {
+    await open('/navlab/delayed');
+    const r = (await post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Check answer' } })).json;
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.equal(r.lifecycle.state, 'verified');
+    assert.ok(r.lifecycle.reaction_ms >= 2000, String(r.lifecycle.reaction_ms));
+  });
+
+  test('a reaction after 6 s is "unknown" (never failed), and settling later verifies it without clicking again', async () => {
+    await open('/navlab/very-delayed');
+    const r = (await post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Check answer' } })).json;
+    assert.equal(r.outcome, 'unknown', JSON.stringify(r));
+    assert.equal(r.lifecycle.state, 'unknown');
+    const st = (await post('/v1/nav', { op: 'state' })).json.state;
+    assert.equal(st.actions.at(-1).state, 'unknown', 'a pending reaction is not recorded as failure');
+    const s = (await post('/v1/nav', { op: 'settle', action_id: r.lifecycle.id, timeout_ms: 6000 })).json;
+    assert.equal(s.action.state, 'verified', JSON.stringify(s.action));
+    assert.equal(s.action.late, true);
+    assert.deepEqual(await clicks(), ['very-delayed'], 'clicked exactly once');
+  });
+
+  test('a selection that changes only a class, or only a hidden radio under a deep label, is verified', async () => {
+    await open('/navlab/selection-only');
+    const a = (await post('/v1/nav', { op: 'interact', target: { text: 'Option B', exact: true } })).json;
+    assert.equal(a.outcome, 'completed', JSON.stringify(a));
+    const c = (await post('/v1/nav', { op: 'interact', target: { text: 'Option C', exact: true } })).json;
+    assert.equal(c.outcome, 'completed', JSON.stringify(c));
+  });
+
+  test('a control hidden at first and shown 1.5 s later is waited for, not reported blocked', async () => {
+    await open('/navlab/late-control');
+    const r = (await post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Submit step' } })).json;
+    assert.equal(r.outcome, 'completed', JSON.stringify(r.reach));
+    assert.deepEqual(await clicks(), ['late-control']);
+  });
+
+  test('a target re-rendered every 200 ms is clicked exactly once', async () => {
+    await open('/navlab/rerender');
+    const r = (await post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Save progress' }, verify_ms: 1500 })).json;
+    assert.ok(['completed', 'unknown'].includes(r.outcome), JSON.stringify(r));
+    assert.deepEqual(await clicks(), ['rerender']);
+  });
+});
+
+describe('editor preservation, clearing and integrity', () => {
+  test('existing content is preserved unless replacement is authorized; the previous content is returned', async () => {
+    await open('/navlab/editor-starter');
+    const refused = await post('/v1/editor', { op: 'set', code: 'print(1)' });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.json.code, 'replace_not_authorized');
+    assert.equal(refused.json.details.current, 'print()');
+    assert.equal((await post('/v1/editor', { op: 'read' })).json.text, 'print()', 'nothing was changed');
+    const ok = (await post('/v1/editor', { op: 'set', code: 'print(1)', replace: true })).json;
+    assert.equal(ok.verified, true, JSON.stringify(ok));
+    assert.equal(ok.previous_content, 'print()');
+    assert.equal(ok.stable, true);
+    const same = (await post('/v1/editor', { op: 'set', code: 'print(1)' })).json;
+    assert.equal(same.strategy, 'already-present');
+  });
+
+  test('clearing is verified even when the page swallows select-all', async () => {
+    await open('/navlab/editor-noselectall');
+    const r = (await post('/v1/editor', { op: 'set', code: 'new_program()', replace: true })).json;
+    assert.equal(r.verified, true, JSON.stringify(r));
+    assert.equal((await post('/v1/editor', { op: 'read' })).json.text.trim(), 'new_program()');
+  });
+
+  test('an editor that reverts itself after entry is reported, not claimed verified', async () => {
+    await open('/navlab/editor-revert');
+    const r = (await post('/v1/editor', { op: 'set', code: 'print(42)', replace: true })).json;
+    assert.equal(r.verified, false, JSON.stringify(r));
+    assert.match(r.mismatch, /changed after entry/);
+  });
+});
+
+describe('interrupted operations', () => {
+  test('a request dropped mid-action and retried with the same key acts once', async () => {
+    await open('/navlab/delayed');
+    const ctl = new AbortController();
+    const first = post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Check answer' }, idempotency_key: 'retry-1' }, ctl.signal).catch(() => null);
+    await new Promise((r) => setTimeout(r, 400));
+    ctl.abort(); // the client gives up; the action continues server-side
+    await first;
+    const retry = (await post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Check answer' }, idempotency_key: 'retry-1' })).json;
+    assert.equal(retry.deduplicated, true, JSON.stringify(retry));
+    assert.equal(retry.outcome, 'completed');
+    const replay = (await post('/v1/nav', { op: 'interact', target: { role: 'button', name: 'Check answer' }, idempotency_key: 'retry-1' })).json;
+    assert.equal(replay.deduplicated, true);
+    assert.deepEqual(await clicks(), ['delayed'], 'exactly one click across three requests');
+  });
+});

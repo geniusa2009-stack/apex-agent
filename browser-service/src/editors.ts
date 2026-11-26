@@ -117,9 +117,18 @@ async function clearTextarea(page: Page, loc: Locator): Promise<void> {
   await loc.fill('');
 }
 
-async function clearAll(page: Page): Promise<void> {
+async function clearAll(page: Page, ed?: Editor): Promise<void> {
   await page.keyboard.press(`${MOD}+A`);
   await page.keyboard.press('Backspace');
+  if (!ed) return;
+  // Verify the editor is really empty: in the user's own Chrome (CDP) a select-all shortcut can be dropped, and new
+  // code would then be typed in front of the old program. Fall back to caret movement + shift-selection.
+  const empty = async () => normalise((await readEditor(page, ed).catch(() => ({ text: 'x' }))).text) === '';
+  if (await empty()) return;
+  for (const keys of [[`${MOD}+ArrowUp`, 'Home', `Shift+${MOD}+ArrowDown`, 'Shift+End', 'Delete'], ['Control+Home', 'Shift+Control+End', 'Delete']]) {
+    for (const k of keys) await page.keyboard.press(k);
+    if (await empty()) return;
+  }
 }
 
 async function paste(page: Page, code: string): Promise<boolean> {
@@ -136,13 +145,14 @@ async function paste(page: Page, code: string): Promise<boolean> {
   return true;
 }
 
-export type SetResult = { editor: Editor; verified: boolean; strategy: string; attempts: string[]; read_method: string; duration_ms: number; mismatch?: string; locked?: boolean };
+export type SetResult = { editor: Editor; verified: boolean; strategy: string; attempts: string[]; read_method: string; duration_ms: number; mismatch?: string; locked?: boolean;
+  previous_content?: string; replaced?: boolean; stable?: boolean };
 
 /**
  * Enter code: confirm ready → enter via the least-transforming user input → verify → change strategy on mismatch.
  * Strategies: textarea.fill; rich editors: clipboard paste, then keyboard.insertText.
  */
-export async function setEditor(page: Page, code: string, want?: { type?: string; index?: number }): Promise<SetResult> {
+export async function setEditor(page: Page, code: string, want?: { type?: string; index?: number }, opts: { replace?: boolean } = {}): Promise<SetResult> {
   const t0 = now();
   const ed = await pickEditor(page, want);
   if (ed.type === 'blanks') throw new ApiError(422, 'blanks_editor', 'this exercise is fill-in-the-blank: fill each blank (browser.nav interact action=fill) instead of replacing the program');
@@ -157,6 +167,13 @@ export async function setEditor(page: Page, code: string, want?: { type?: string
     const locked = await loc.evaluate((el: any) => (el.env?.editor && typeof el.env.editor.getReadOnly === 'function' ? !!el.env.editor.getReadOnly() : false));
     if (locked) return { editor: ed, verified: false, strategy: 'none', attempts: ['locked: editor is read-only'], read_method: 'ace#getReadOnly', duration_ms: ms(t0), locked: true };
   }
+  // Preserve what is already in the editor unless replacing it was explicitly authorized. The previous content is
+  // returned with every replacement so it can be restored.
+  const before = (await readEditor(page, ed).catch(() => ({ text: '', method: '' }))).text;
+  if (normalise(before) === target) return { editor: ed, verified: true, strategy: 'already-present', attempts: ['content already equals the code'], read_method: 'read', duration_ms: ms(t0), previous_content: before, replaced: false, stable: true };
+  if (normalise(before) !== '' && !opts.replace) {
+    throw new ApiError(409, 'replace_not_authorized', 'the editor already holds content; pass replace: true to replace it (its current content is returned)', { current: before.slice(0, 20000) });
+  }
   // Some editors rebuild their own value from input events and drop a multi-line fill down to its last line, so a
   // textarea falls back to real keyboard input (insertText, then per-line typing with Enter).
   const typeLines = async () => {
@@ -170,9 +187,9 @@ export async function setEditor(page: Page, code: string, want?: { type?: string
   const strategies: [string, () => Promise<boolean>][] =
     ed.type === 'ace'
       ? [
-          ['clipboard-paste', async () => (await focusEditor(page, ed), await clearAll(page), paste(page, code))],
-          ['insert-text', async () => (await focusEditor(page, ed), await clearAll(page), await page.keyboard.insertText(code), true)],
-          ['type-lines', async () => (await focusEditor(page, ed), await clearAll(page), await typeLines(), true)],
+          ['clipboard-paste', async () => (await focusEditor(page, ed), await clearAll(page, ed), paste(page, code))],
+          ['insert-text', async () => (await focusEditor(page, ed), await clearAll(page, ed), await page.keyboard.insertText(code), true)],
+          ['type-lines', async () => (await focusEditor(page, ed), await clearAll(page, ed), await typeLines(), true)],
         ]
       : ed.type === 'textarea'
       ? [
@@ -181,8 +198,8 @@ export async function setEditor(page: Page, code: string, want?: { type?: string
           ['type-lines', async () => (await clearTextarea(page, loc), await loc.focus(), await typeLines(), true)],
         ]
       : [
-          ['clipboard-paste', async () => (await focusEditor(page, ed), await clearAll(page), paste(page, code))],
-          ['insert-text', async () => (await focusEditor(page, ed), await clearAll(page), await page.keyboard.insertText(code), true)],
+          ['clipboard-paste', async () => (await focusEditor(page, ed), await clearAll(page, ed), paste(page, code))],
+          ['insert-text', async () => (await focusEditor(page, ed), await clearAll(page, ed), await page.keyboard.insertText(code), true)],
         ];
   let last = { text: '', method: '' };
   for (const [name, run] of strategies) {
@@ -194,9 +211,19 @@ export async function setEditor(page: Page, code: string, want?: { type?: string
     last = await readEditor(page, ed);
     const ok = normalise(last.text) === target;
     attempts.push(`${name}: ${ok ? 'verified' : 'mismatch'}`);
-    if (ok) return { editor: ed, verified: true, strategy: name, attempts, read_method: last.method, duration_ms: ms(t0) };
+    if (ok) {
+      // Content integrity: the page must not re-render or revert the editor right after the entry.
+      await new Promise((r) => setTimeout(r, 400));
+      const again = await readEditor(page, ed).catch(() => ({ text: '', method: '' }));
+      const stable = normalise(again.text) === target;
+      if (!stable) {
+        attempts.push(`${name}: content changed after entry`);
+        return { editor: ed, verified: false, strategy: name, attempts, read_method: again.method, duration_ms: ms(t0), mismatch: 'content changed after entry (page re-rendered or reverted): ' + firstDiff(normalise(again.text), target), previous_content: before, replaced: true, stable: false };
+      }
+      return { editor: ed, verified: true, strategy: name, attempts, read_method: last.method, duration_ms: ms(t0), previous_content: before, replaced: normalise(before) !== '', stable: true };
+    }
   }
-  return { editor: ed, verified: false, strategy: 'none', attempts, read_method: last.method, duration_ms: ms(t0), mismatch: firstDiff(normalise(last.text), target) };
+  return { editor: ed, verified: false, strategy: 'none', attempts, read_method: last.method, duration_ms: ms(t0), mismatch: firstDiff(normalise(last.text), target), previous_content: before };
 }
 
 function firstDiff(a: string, b: string): string {

@@ -368,9 +368,13 @@ describe('code editors', () => {
 
   test('a textarea holding old code is replaced, never appended to', async () => {
     await ok('/v1/navigate', { url: lab + '/course/py-sum', force: true });
-    const first = await ok('/v1/editor', { op: 'set', code: 'print(120+80)' });
+    // replacing existing content must be authorized explicitly (replace: true); unauthorized it is refused, untouched
+    const refused = await call('/v1/editor', { op: 'set', code: 'print(120+80)' });
+    assert.equal(refused.status, 409);
+    const first = await ok('/v1/editor', { op: 'set', code: 'print(120+80)', replace: true });
     assert.equal(first.verified, true, JSON.stringify(first));
-    const second = await ok('/v1/editor', { op: 'set', code: 'print("Cookies and juice cost " + str(120+80) + " codycoins")' });
+    assert.equal(first.previous_content.trim(), '# Write your code here');
+    const second = await ok('/v1/editor', { op: 'set', code: 'print("Cookies and juice cost " + str(120+80) + " codycoins")', replace: true });
     assert.equal(second.verified, true, `entry not verified: ${JSON.stringify(second)}`);
     const read = await ok('/v1/editor', { op: 'read' });
     assert.equal(read.text, 'print("Cookies and juice cost " + str(120+80) + " codycoins")');

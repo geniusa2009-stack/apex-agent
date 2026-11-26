@@ -267,7 +267,9 @@ func qureoRepair(cp *Checkpoint, step planner.PlanStep, act ActOutput, ver Verif
 		return tail("val", "local sandbox validation"), "local validation failed; repairing from the real sandbox output before touching the platform"
 	case step.Tool == "qureo.fill_editor" && act.Err == nil && !ver.Passed:
 		return tail("fill", "editor read-back"), "the editor did not hold the candidate; re-solving and re-entering from its own read-back"
-	case step.Tool == "qureo.verify" && act.Err == nil && act.Output["status"] != "SOLVED":
+	// Repair only on explicit failure evidence. No verdict (ATTEMPTED/UNVERIFIED: a delayed or missing response) is not
+	// a failure: the entered program is kept as it is instead of being replaced by another candidate.
+	case step.Tool == "qureo.verify" && act.Err == nil && act.Output["status"] == "FAILED":
 		return tail("check", "platform's result"), "the platform did not confirm success; repairing from its visible feedback, then validating, re-entering and re-running once"
 	}
 	return nil, ""

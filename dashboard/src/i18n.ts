@@ -80,6 +80,7 @@ const dict = {
   navTarget: { en: 'Target', ar: 'الهدف' },
   navFailed: { en: 'Failed interactions (this operation)', ar: 'تفاعلات فاشلة (هذه العملية)' },
   navTotal: { en: 'total', ar: 'المجموع' },
+  navLastAction: { en: 'Last action (pending / verified / failed / unknown)', ar: 'آخر إجراء (معلّق / مُتحقق / فشل / غير معروف)' },
   navRecovery: { en: 'Recovery', ar: 'التعافي' },
   navTransition: { en: 'Last verified transition', ar: 'آخر انتقال مُتحقق منه' },
   navTaskState: { en: 'Task state', ar: 'حالة المهمة' },

@@ -157,7 +157,7 @@ func TestOperatorBrowserRouteGoesThroughApexAndRefusesUnsafeTools(t *testing.T) 
 	}
 	for _, bad := range []map[string]any{
 		{"tool": "browser.quiz", "args": map[string]any{"op": "state"}},
-		{"tool": "browser.editor", "args": map[string]any{"op": "set", "code": "x"}},
+		{"tool": "browser.editor", "args": map[string]any{"op": "submit", "code": "x"}},
 		{"tool": "fs.write", "args": map[string]any{}},
 	} {
 		if code, _ := e.do("POST", "/api/v1/browser/tool", bad, nil); code != 403 {

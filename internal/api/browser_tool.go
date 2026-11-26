@@ -24,8 +24,8 @@ var operatorTools = map[string]func(args map[string]any) bool{
 	"browser.extract":    func(map[string]any) bool { return true },
 	"browser.screenshot": func(map[string]any) bool { return true },
 	"browser.visual":     func(map[string]any) bool { return true },
-	// reading an editor is fine; writing into one goes through a task
-	"browser.editor": func(a map[string]any) bool { return a["op"] == "detect" || a["op"] == "read" },
+	// detect, read and set (verified by read-back); "submit" (enter + press a control) stays out
+	"browser.editor": func(a map[string]any) bool { return a["op"] == "detect" || a["op"] == "read" || a["op"] == "set" },
 }
 
 type browserToolRequest struct {

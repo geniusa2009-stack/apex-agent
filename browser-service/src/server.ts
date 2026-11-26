@@ -62,6 +62,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
   // A lease survives a service restart until it expires, so a crash does not open the browser to other callers.
   if (leaseStore.data.lease && leaseStore.data.lease.expires_at > Date.now()) controller.lease = leaseStore.data.lease;
   const actions = new ActionLog(join(stateDir, 'actions.json'));
+  const inflight = new Map<string, Promise<unknown>>();
   persistNavStates(join(stateDir, 'nav.json'));
   rt.lastPageOf ??= lastPageOf;
   let foreign: { at: number; clients: { pid: number; command: string }[] } = { at: 0, clients: [] };
@@ -141,9 +142,19 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
         const ik = typeof body.idempotency_key === 'string' && body.idempotency_key ? `${key}|${body.idempotency_key}` : '';
         const prior = ik ? actions.get(ik) : undefined;
         if (prior) return send(res, 200, { ...(prior.result as object), deduplicated: true, replayed_from: prior.at });
-        const result = await handler(body);
-        if (ik) actions.put(ik, key, result);
-        return send(res, 200, result);
+        // The same key while the first request is still running (a client that timed out and retried, or a
+        // connection that dropped mid-action): wait for that run instead of acting a second time.
+        const running = ik ? inflight.get(ik) : undefined;
+        if (running) return send(res, 200, { ...((await running) as object), deduplicated: true, in_flight: true });
+        const p = handler(body);
+        if (ik) inflight.set(ik, p.catch(() => ({ outcome: 'failed', reason: 'the original request failed' })));
+        try {
+          const result = await p;
+          if (ik) actions.put(ik, key, result);
+          return send(res, 200, result);
+        } finally {
+          if (ik) inflight.delete(ik);
+        }
       }
       send(res, 200, await handler(body));
     } catch (err) {

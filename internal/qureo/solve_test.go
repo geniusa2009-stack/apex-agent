@@ -346,3 +346,12 @@ func TestDeterministicChoiceFromVisibleMaterial(t *testing.T) {
 		t.Fatal("a question with nothing visible to decide it must not be answered deterministically")
 	}
 }
+
+// Live QUREO review, question 3: the expression is quoted, but the statement asks for its result.
+func TestDeterministicPrintsTheComputedResultOfAQuotedExpression(t *testing.T) {
+	ex := PageExercise{IsExercise: true, Statement: "اجعل الكمبيوتر يحسب \"19+40\" ويطبع نتيجة الحساب في وحدة التحكم.", Language: "python", ExerciseType: "print"}
+	c, ok := Deterministic(ex)
+	if !ok || c.Code != "print(19+40)" {
+		t.Fatalf("candidate = %+v (ok=%v), want print(19+40)", c, ok)
+	}
+}

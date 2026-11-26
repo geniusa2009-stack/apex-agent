@@ -110,6 +110,7 @@ export type NavState = {
   phase: string; page: string; page_kind: string; container: string; scroll: { top: number; height: number; client: number } | null;
   strategy: string; target: string; failed_interactions: number; failed_total?: number; recovery: string; outcome: string;
   last_transition: { from: string; to: string; at: string; verified: boolean; how: string } | null; task_state: string; history: NavAttempt[]; updated_at: string;
+  actions?: { id: string; kind: string; target: string; state: 'pending' | 'verified' | 'failed' | 'unknown'; evidence: string; reaction_ms?: number; late?: boolean }[];
 };
 
 export function getBrowserNavigation(): Promise<{ state: NavState }> {

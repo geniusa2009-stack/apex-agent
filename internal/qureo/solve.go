@@ -256,6 +256,12 @@ func rulePrint(ex PageExercise, stmt string) (Candidate, bool) {
 			continue
 		}
 		text := stmt[m[2]:m[3]]
+		// "Compute "19+40" and print the result": the quoted text is the calculation itself, not text to print.
+		if computeResultRe.MatchString(stmt) {
+			if _, err := evalArithmetic(strings.NewReplacer("×", "*", "÷", "/", "x", "*", " ", "").Replace(text)); err == nil {
+				return Candidate{}, false // ruleArithmetic prints the computed value
+			}
+		}
 		// A number the statement says to compute must not be hardcoded: the printed text keeps its words and the
 		// computed value is spliced in (print("... " + str(120+80) + " ...")).
 		if expr := arithRe.FindString(stmt); expr != "" {
@@ -275,6 +281,9 @@ func rulePrint(ex PageExercise, stmt string) (Candidate, bool) {
 	}
 	return Candidate{}, false
 }
+
+// computeResultRe: the statement asks for a calculation's result, not for the expression's text.
+var computeResultRe = regexp.MustCompile(`(?i)يحسب|احسب|اِحسب|نتيجة الحساب|ناتج|calculate|compute|result of|計算`)
 
 // ruleArithmetic covers "print the result of <expression>" with literal numbers.
 func ruleArithmetic(ex PageExercise, stmt string) (Candidate, bool) {

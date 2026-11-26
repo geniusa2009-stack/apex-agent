@@ -608,7 +608,7 @@ export async function visualOp(rt: BrowserRuntime, body: { session?: string; op:
 
 // ---------------- Editors ----------------
 
-export async function editor(rt: BrowserRuntime, body: { session?: string; op: string; code?: string; editor?: { type?: string; index?: number };
+export async function editor(rt: BrowserRuntime, body: { session?: string; op: string; code?: string; editor?: { type?: string; index?: number }; replace?: boolean;
   submit_target?: Target; result_expect?: Expect; approved?: boolean; idempotency_key?: string }) {
   const s = await rt.session(body.session);
   const page = s.page;
@@ -626,7 +626,7 @@ export async function editor(rt: BrowserRuntime, body: { session?: string; op: s
   return rt.enqueue(s, () =>
     track(rt, `editor.${body.op}`, async () => {
       const t0 = now();
-      const set = await setEditor(page, body.code!, body.editor);
+      const set = await setEditor(page, body.code!, body.editor, { replace: body.replace === true });
       rt.metrics.observe('editor.set', set.duration_ms, set.verified);
       if (body.op === 'set') return { ...set };
       if (!set.verified) return { ...set, submitted: false, outcome: 'not_submitted', detail: 'entered code could not be verified; not submitting' };

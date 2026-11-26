@@ -67,3 +67,23 @@ test('a restarted service re-adopts the tab its session was last working in', as
   assert.equal(r2.inspection.url, lab + '/navlab/boundary', 'the working tab was adopted, not the stale sign-in page');
   assert.equal(pagesAfter, 3, 'no blank tab was opened'); // the initial blank + the two tabs above
 });
+
+test('viewport checks use the real window size when the browser has no fixed viewport (CDP)', async () => {
+  const port2 = port + 1;
+  const c2 = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'apex-cdp2-')), { headless: true, viewport: null, args: [`--remote-debugging-port=${port2}`, '--window-size=1200,1000'] });
+  closers.push(() => c2.close());
+  const p = c2.pages()[0] ?? (await c2.newPage());
+  await p.goto(lab + '/navlab/bottom-button');
+  const inner = await p.evaluate(() => window.innerHeight);
+  assert.ok(inner > 930, `window inner height ${inner}`);
+  const stateDir = mkdtempSync(join(tmpdir(), 'apex-vp-'));
+  writeFileSync(join(stateDir, 'nav.json'), JSON.stringify({ states: { vp: { page: lab + '/navlab/bottom-button', phase: 'verify', history: [] } } }));
+  const rt3 = new BrowserRuntime();
+  rt3.cdpUrl = `http://127.0.0.1:${port2}`;
+  rt3.mode = 'cdp';
+  const app3 = createApp(rt3, { stateDir });
+  await new Promise<void>((r) => app3.listen(0, '127.0.0.1', () => r()));
+  closers.push(() => new Promise<void>((r) => { app3.closeAllConnections?.(); app3.close(() => r()); }));
+  const r: any = await (await fetch(`http://127.0.0.1:${(app3.address() as AddressInfo).port}/v1/nav`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'reach', session: 'vp', target: { role: 'button', name: 'Answer' } }) })).json();
+  assert.equal(r.outcome, 'no_action_needed', JSON.stringify(r));
+});

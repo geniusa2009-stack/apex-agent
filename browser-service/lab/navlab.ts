@@ -139,6 +139,31 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   '/navlab/arabic-forward': () =>
     page('Lesson', `<main dir="rtl"><h1>درس</h1><button onclick="hit('restart')">ابدأ من البداية</button> <button onclick="hit('hint')">التالي من التلميحات</button>${filler(6)}<a href="/navlab/chapter/2" onclick="hit('next')">الانتقال إلى الدرس التالي</a><p id="status"></p></main>`),
 
+  // ---- reliability fixtures: delayed reactions, selection-only state, late controls, editors, re-rendering
+  '/navlab/delayed': () =>
+    page('Delayed', `<main><h1>Delayed result</h1><button onclick="hit('delayed');setTimeout(()=>{document.getElementById('r').textContent='Result: correct'},2500)">Check answer</button><p id="r"></p><p id="status-x"></p></main>`),
+  '/navlab/very-delayed': () =>
+    page('Very delayed', `<main><h1>Very delayed result</h1><button onclick="hit('very-delayed');setTimeout(()=>{document.getElementById('r').textContent='Result: correct'},6000)">Check answer</button><p id="r"></p></main>`),
+  '/navlab/selection-only': () =>
+    page('Selection', `<style>.opt{cursor:pointer;padding:6px}.selected{outline:2px solid blue}</style><main><h1>Pick one</h1>
+<div class="opt" id="a" onclick="document.querySelectorAll('.opt').forEach(o=>o.classList.remove('selected'));this.classList.add('selected')">Option A</div>
+<div class="opt" id="b" onclick="document.querySelectorAll('.opt').forEach(o=>o.classList.remove('selected'));this.classList.add('selected')">Option B</div>
+<label for="r3" class="choice"><div><div><span><bdi>Option C</bdi></span></div></div></label><input type="radio" id="r3" name="q" style="display:none"></main>`),
+  '/navlab/late-control': () =>
+    page('Late control', `<main><h1>Loading controls</h1><button id="b" style="display:none" onclick="hit('late-control')">Submit step</button><p id="status"></p></main><script>setTimeout(()=>{document.getElementById('b').style.display='inline-block'},1500)</script>`),
+  '/navlab/editor-starter': () =>
+    page('Editor starter', `<main><h1>Exercise</h1><label for="code">Code</label><textarea id="code" aria-label="Code editor" rows="4">print()</textarea></main>`),
+  '/navlab/editor-noselectall': () =>
+    page('No select-all', `<main><h1>Exercise</h1><pre id="code" contenteditable="true" aria-label="Code editor" style="min-height:60px;border:1px solid #999">old_program()</pre></main>
+<script>document.getElementById('code').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a')e.preventDefault();});</script>`),
+  '/navlab/editor-revert': () =>
+    page('Reverting editor', `<main><h1>Exercise</h1><textarea id="code" aria-label="Code editor" rows="4">print()</textarea></main>
+<script>const c=document.getElementById('code');c.addEventListener('input',()=>setTimeout(()=>{c.value='print()'},200));</script>`),
+  '/navlab/rerender': () =>
+    page('Re-render', `<main><h1>Re-rendering</h1><div id="w"></div><p id="status"></p></main><script>function r(){const w=document.getElementById('w');w.innerHTML='';const b=document.createElement('button');b.textContent='Save progress';b.onclick=()=>hit('rerender');w.appendChild(b);}r();setInterval(r,200);</script>`),
+  '/navlab/bottom-button': () =>
+    page('Bottom button', `<main style="height:960px;position:relative"><h1>Tall window</h1><button style="position:absolute;top:900px;left:20px" onclick="hit('bottom')">Answer</button></main>`, 'html,body{overflow:hidden}'),
+
   // a chapter end whose only way on is a graded test: advance must not take it
   '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
   '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),

@@ -10,6 +10,7 @@
     "lab": "node lab/server.ts",
     "test": "node --test --test-concurrency=1 --test-timeout=180000 test/*.test.ts",
     "bench": "node test/bench.ts",
+    "bench:nav": "node test/bench-nav.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

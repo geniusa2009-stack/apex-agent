@@ -64,6 +64,14 @@ OBSERVE → CLASSIFY PAGE → DISCOVER → DETERMINE ACTION → SELECT STRATEGY 
 - **Sign-in walls** (a visible password field, or a login/sign-in/auth path) make `reach`, `interact` and `advance` return `blocked` at once; signing in is left to the user. A blank tab is reported immediately.
 - **Tab adoption**: after a restart in CDP mode the session re-adopts the tab it was last working in (persisted navigation state), then a tab matching `BROWSER_ADOPT_TAB_PATTERN`, before opening a new one. `tabs switch url_contains` adopts a matching open tab of the user's browser.
 
+## Action lifecycle and editor integrity
+
+- Every `nav interact` creates an action record: `pending` → `verified` | `failed` | `unknown`. After acting, the engine waits up to `verify_ms` (default 4000) for a reaction: URL, text, selection state (checked inputs, `aria-selected/checked/pressed`), node count, or the target's own classes and ARIA state, so a class-only selection counts. It then waits until DOM mutations are quiet for 300 ms. `failed` needs evidence (disabled, not found, blocked, an error); no reaction is `unknown`, never failure. `op: settle` with `action_id` re-checks an unknown action later without acting again and marks it `verified` (`late: true`) when the reaction shows up. The dashboard shows the last action and its state.
+- A control hidden at first is waited for (up to 3 s) before it is called hidden.
+- `/v1/editor set` preserves existing content: a non-empty editor is replaced only with `replace: true`, otherwise `409 replace_not_authorized` with the current content. Every replacement returns `previous_content`. Clearing is verified, with a fallback when the page swallows select-all, and the content is re-read 400 ms after entry. A page that re-renders or reverts the editor gives `verified: false` ("content changed after entry"). QUREO's own solution entry passes `replace: true`.
+- A request whose idempotency key is still being executed (a client that timed out and retried) waits for that run instead of acting again (`in_flight: true`).
+- Benchmark: `npm run bench:nav` reports latency, CPU and memory.
+
 ## Single controller, crash recovery, persistence
 
 - **One service per Chrome.** In CDP mode the service takes a lock file for the debugging endpoint (`~/.apex/locks/cdp-<host>-<port>.lock`). A second service refuses to start (exit 3) while the holder is alive; a lock left by a dead process is taken over. Other processes connected to the same debugging port are listed in `/v1/health` (`control.foreign_cdp_clients`) and logged at start.
