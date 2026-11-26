@@ -38,6 +38,7 @@ type Options struct {
 	RetryBackoff time.Duration
 	TaskDeadline time.Duration // per-task execution deadline (0 = 30m)
 	Heartbeat    time.Duration // heartbeat interval for running tasks (0 = 10s)
+	StallTimeout time.Duration // watchdog: a step with no progress for this long is cancelled (0 = 10m)
 }
 
 // Agent owns task execution.
@@ -66,9 +67,87 @@ type Agent struct {
 }
 
 type control struct {
-	cancel context.CancelFunc
-	pause  atomic.Bool
-	reason atomic.Value
+	cancel     context.CancelFunc
+	pause      atomic.Bool
+	reason     atomic.Value
+	activity   atomic.Value // Activity
+	progress   atomic.Int64 // unix nanos of the last observable progress
+	stepCancel atomic.Value // context.CancelCauseFunc for the step in flight
+}
+
+// Activity is what a running task is doing right now (shown in the UI).
+type Activity struct {
+	Phase    string    `json:"phase"` // running|waiting|retrying
+	Stage    string    `json:"stage,omitempty"`
+	Tool     string    `json:"tool,omitempty"`
+	Provider string    `json:"provider,omitempty"`
+	Model    string    `json:"model,omitempty"`
+	Attempt  int       `json:"attempt,omitempty"`
+	Detail   string    `json:"detail,omitempty"`
+	Since    time.Time `json:"since"`
+}
+
+// ErrStalled is the cancellation cause used by the watchdog.
+var ErrStalled = errors.New("step stalled: no progress within the stall timeout")
+
+// Activity returns the current activity of a running task (nil when not running).
+func (a *Agent) Activity(id string) *Activity {
+	a.mu.Lock()
+	c := a.running[id]
+	a.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	if act, ok := c.activity.Load().(Activity); ok {
+		return &act
+	}
+	return &Activity{Phase: "running"}
+}
+
+func (a *Agent) setActivity(taskID string, act Activity) {
+	a.mu.Lock()
+	c := a.running[taskID]
+	a.mu.Unlock()
+	if c == nil {
+		return
+	}
+	act.Since = time.Now()
+	c.activity.Store(act)
+	c.progress.Store(time.Now().UnixNano())
+	a.bus.Publish(events.Event{Type: "task.activity", TaskID: taskID, Data: map[string]any{"phase": act.Phase, "stage": act.Stage, "tool": act.Tool,
+		"provider": act.Provider, "model": act.Model, "attempt": act.Attempt, "detail": act.Detail}})
+}
+
+// watchdog cancels steps that make no observable progress for StallTimeout (a safety net on top of per-call timeouts).
+func (a *Agent) watchdog() {
+	defer a.wg.Done()
+	period := a.opts.StallTimeout / 4
+	if period > 5*time.Second {
+		period = 5 * time.Second
+	}
+	tk := time.NewTicker(period)
+	defer tk.Stop()
+	for {
+		select {
+		case <-a.baseCtx.Done():
+			return
+		case <-tk.C:
+		}
+		now := time.Now().UnixNano()
+		a.mu.Lock()
+		for id, c := range a.running {
+			last := c.progress.Load()
+			if last == 0 || time.Duration(now-last) < a.opts.StallTimeout {
+				continue
+			}
+			if f, ok := c.stepCancel.Load().(context.CancelCauseFunc); ok && f != nil {
+				f(ErrStalled)
+				c.progress.Store(now)
+				a.log.Warn("watchdog cancelled a stalled step", "task", id, "stall_timeout", a.opts.StallTimeout)
+			}
+		}
+		a.mu.Unlock()
+	}
 }
 
 // Deps wires the agent's collaborators.
@@ -105,6 +184,9 @@ func New(d Deps, opts Options) *Agent {
 	if opts.Heartbeat <= 0 {
 		opts.Heartbeat = 10 * time.Second
 	}
+	if opts.StallTimeout <= 0 {
+		opts.StallTimeout = 10 * time.Minute
+	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
@@ -127,6 +209,8 @@ func (a *Agent) Start(ctx context.Context) error {
 		a.wg.Add(1)
 		go a.worker()
 	}
+	a.wg.Add(1)
+	go a.watchdog()
 	return a.recover(a.baseCtx)
 }
 
@@ -191,11 +275,19 @@ func (a *Agent) recover(ctx context.Context) error {
 	}
 	for i := len(tasks) - 1; i >= 0; i-- { // oldest first
 		t := tasks[i]
-		if t.State == memory.StateRunning {
+		if t.State == memory.StateRunning || t.State == memory.StateResuming {
 			cp := loadCheckpoint(t.Checkpoint)
 			cp.Recovered++
+			if cp.Recovered > 3 {
+				// The task was interrupted mid-run repeatedly: do not keep resurrecting a permanently stuck task.
+				t.Checkpoint, _ = json.Marshal(cp)
+				t.State, t.StateReason = memory.StateFailed, fmt.Sprintf("not resumed: interrupted while running %d times (possible permanent stall); checkpoint kept", cp.Recovered)
+				_ = a.store.UpdateTask(ctx, t)
+				a.store.RecordFailure(ctx, t.ID, "", "", FailStalled, t.StateReason, "fail instead of resuming again", false)
+				continue
+			}
 			t.Checkpoint, _ = json.Marshal(cp)
-			t.State, t.StateReason = memory.StateResuming, "service restarted; resuming from checkpoint"
+			t.State, t.StateReason = memory.StateResuming, fmt.Sprintf("service restarted; resuming from checkpoint (recovery %d)", cp.Recovered)
 			_ = a.store.UpdateTask(ctx, t)
 			a.observe(ctx, t.ID, "", "observe", "recovery", "Service restarted while task was running; resuming from last checkpoint.", map[string]any{"cursor": cp.Cursor})
 		}
@@ -479,6 +571,13 @@ func (a *Agent) RunningTasks() []string {
 }
 
 func (a *Agent) publish(typ, taskID string, data map[string]any) {
+	if taskID != "" {
+		a.mu.Lock()
+		if c := a.running[taskID]; c != nil {
+			c.progress.Store(time.Now().UnixNano())
+		}
+		a.mu.Unlock()
+	}
 	a.bus.Publish(events.Event{Type: typ, TaskID: taskID, Data: data})
 }
 

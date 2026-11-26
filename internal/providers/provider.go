@@ -42,6 +42,8 @@ type Request struct {
 	Prefer string `json:"prefer,omitempty"`
 	// Difficulty: simple|normal|hard. Simple favours fast/cheap models; hard favours capability.
 	Difficulty string `json:"difficulty,omitempty"`
+	// Observer (optional) is told what the request is waiting on: phase is calling|streaming|retry_wait|fallback.
+	Observer func(provider, model, phase string, attempt int) `json:"-"`
 }
 
 // Response is a normalised chat response.
@@ -113,6 +115,11 @@ type Provider interface {
 	Configured() bool
 	Capabilities() Capabilities
 	Chat(ctx context.Context, req Request) (*Response, error)
+}
+
+// Timeouter is implemented by adapters with a configured per-call timeout.
+type Timeouter interface {
+	CallTimeout() time.Duration
 }
 
 // Prober is optionally implemented by providers that can check reachability cheaply.

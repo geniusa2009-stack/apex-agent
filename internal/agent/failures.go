@@ -28,6 +28,8 @@ const (
 	FailInvalidInput = "invalid_input"
 	FailDeadline     = "deadline_exceeded"
 	FailPrecondition = "precondition_not_met"
+	FailStalled      = "step_stalled"
+	FailProviderTO   = "provider_timeout"
 	FailRepeat       = "repeated_action_refused"
 	FailOther        = "other"
 )
@@ -48,6 +50,8 @@ var RecoveryPolicy = map[string]string{
 	FailApproval:     "pause the task and wait for the user's explicit approval or rejection",
 	FailInvalidInput: "do not retry; replan or fail with the validation error",
 	FailDeadline:     "stop the task, keep its checkpoint, report the deadline",
+	FailStalled:      "watchdog cancels the step; bounded retry; tasks stuck across 3 restarts are failed, not resumed",
+	FailProviderTO:   "per-attempt deadline cancels the call; bounded retry with capped jittered backoff, then fallback provider",
 	FailPrecondition: "skip the optional step (e.g. no independent tests to run); the result reports it",
 	FailRepeat:       "an identical failed action is never repeated: change strategy (repair) or fail honestly",
 	FailOther:        "fail the step; optional steps are skipped; an honest explanation is composed",
@@ -66,7 +70,13 @@ func ClassifyFailure(tool string, err error, ver VerifyOutput, out map[string]an
 		if errors.Is(err, tools.ErrInvalidInput) || errors.Is(err, tools.ErrUnknownTool) || errors.Is(err, providers.ErrInvalidRequest) {
 			return FailInvalidInput
 		}
+		if errors.Is(err, ErrStalled) {
+			return FailStalled
+		}
 		if errors.Is(err, providers.ErrAllUnavailable) {
+			if strings.Contains(err.Error(), ":timeout") {
+				return FailProviderTO
+			}
 			if strings.Contains(err.Error(), "rate_limit") {
 				return FailRateLimit
 			}

@@ -45,6 +45,8 @@ type envOpts struct {
 	token      string
 	noStart    bool
 	browserURL string
+	routerOpt  *providers.RouterOptions
+	agentOpt   *agent.Options
 }
 
 func newEnv(t *testing.T, o envOpts) *env {
@@ -77,8 +79,16 @@ func newEnv(t *testing.T, o envOpts) *env {
 		searcher = &research.Multi{}
 	}
 	devnull, _ := os.Open(os.DevNull)
+	ropt := &providers.RouterOptions{MaxRetries: 1, BaseBackoff: time.Millisecond}
+	if o.routerOpt != nil {
+		ropt = o.routerOpt
+	}
+	aopt := &agent.Options{Workers: 2, RetryBackoff: 10 * time.Millisecond}
+	if o.agentOpt != nil {
+		aopt = o.agentOpt
+	}
 	a, err := app.New(cfg, app.Options{Providers: ps, Searcher: searcher, Fetcher: &research.Fetcher{AllowPrivate: true}, LogOutput: devnull,
-		RouterOpt: &providers.RouterOptions{MaxRetries: 1, BaseBackoff: time.Millisecond}, AgentOpt: &agent.Options{Workers: 2, RetryBackoff: 10 * time.Millisecond}})
+		RouterOpt: ropt, AgentOpt: aopt})
 	if err != nil {
 		t.Fatal(err)
 	}

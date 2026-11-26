@@ -268,11 +268,13 @@ func TestOllamaAdapterAndProbe(t *testing.T) {
 			atomic.AddInt32(&chats, 1)
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
-			if body["stream"] != false || body["format"] != "json" {
+			if body["stream"] != true || body["format"] != "json" {
 				w.WriteHeader(400)
 				return
 			}
-			io.WriteString(w, `{"message":{"content":"{\"a\":1}"},"prompt_eval_count":7,"eval_count":3}`)
+			io.WriteString(w, `{"message":{"content":"{\"a\":"},"done":false}`+"\n")
+			io.WriteString(w, `{"message":{"content":"1}"},"done":false}`+"\n")
+			io.WriteString(w, `{"message":{"content":""},"done":true,"prompt_eval_count":7,"eval_count":3}`+"\n")
 		}
 	}))
 	defer srv.Close()
@@ -281,7 +283,7 @@ func TestOllamaAdapterAndProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := o.Chat(context.Background(), Request{Messages: []Message{{Role: "user", Content: "x"}}, JSON: true})
-	if err != nil || resp.OutputTokens != 3 {
+	if err != nil || resp.OutputTokens != 3 || resp.Text != `{"a":1}` {
 		t.Fatalf("%v %+v", err, resp)
 	}
 	missing := NewOllama(config.ProviderConfig{BaseURL: srv.URL, Model: "nope", Enabled: true, Timeout: time.Second})

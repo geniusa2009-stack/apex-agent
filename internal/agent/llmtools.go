@@ -105,8 +105,12 @@ func (a *Agent) chat(ctx context.Context, taskType, lang, user string, maxTokens
 	if a.llm == nil {
 		return nil, fmt.Errorf("%w: no provider router configured", providers.ErrAllUnavailable)
 	}
-	return a.llm.Chat(ctx, providers.Request{System: systemPrompt(lang), Messages: []providers.Message{{Role: "user", Content: user}},
-		Temperature: 0.2, MaxTokens: maxTokens, TaskType: taskType})
+	req := providers.Request{System: systemPrompt(lang), Messages: []providers.Message{{Role: "user", Content: user}},
+		Temperature: 0.2, MaxTokens: maxTokens, TaskType: taskType}
+	if f, ok := ctx.Value(observerKey{}).(func(string, string, string, int)); ok {
+		req.Observer = f
+	}
+	return a.llm.Chat(ctx, req)
 }
 
 func provMeta(r *providers.Response) map[string]any {

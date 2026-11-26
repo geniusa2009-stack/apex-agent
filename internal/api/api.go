@@ -244,12 +244,24 @@ func (req *taskRequest) validate() error {
 // TaskView is the API representation of a task.
 type TaskView struct {
 	*memory.Task
+	// DisplayState refines "running" into waiting/retrying while a model call or retry is in progress.
+	DisplayState string                `json:"display_state"`
+	Activity     *agent.Activity       `json:"activity,omitempty"`
 	Steps        []*memory.Step        `json:"steps,omitempty"`
 	Observations []*memory.Observation `json:"observations,omitempty"`
 }
 
 func (s *Server) view(ctx context.Context, t *memory.Task, detail bool) *TaskView {
-	v := &TaskView{Task: t}
+	v := &TaskView{Task: t, DisplayState: t.State}
+	if act := s.Agent.Activity(t.ID); act != nil {
+		v.Activity = act
+		if act.Phase == "waiting" || act.Phase == "retrying" {
+			v.DisplayState = act.Phase
+		}
+	}
+	if t.State == memory.StateResuming || t.State == memory.StateQueued {
+		v.DisplayState = "waiting"
+	}
 	if detail {
 		v.Steps, _ = s.Store.ListSteps(ctx, t.ID)
 		v.Observations, _ = s.Store.ListObservations(ctx, t.ID, 300)

@@ -218,6 +218,7 @@ func (a *Agent) runTask(id string) {
 			st.Status = memory.StepSkipped
 			cp.Cursor++
 		case DecideRetry:
+			a.setActivity(t.ID, Activity{Phase: "retrying", Stage: "reflect", Tool: step.Tool, Attempt: st.Attempts, Detail: ref.Summary})
 			st.Status = memory.StepPending
 			a.saveStep(ctx, t, cp, i)
 			a.save(ctx, t, cp)
@@ -454,7 +455,29 @@ func (a *Agent) stageSelect(ctx context.Context, t *memory.Task, cp *Checkpoint,
 func (a *Agent) stageAct(ctx context.Context, t *memory.Task, cp *Checkpoint, step planner.PlanStep, sel SelectOutput) ActOutput {
 	st := cp.States[cp.Cursor]
 	start := time.Now()
-	out, err := a.tools.Execute(ctx, sel.Tool, &tools.Call{TaskID: t.ID, StepID: st.StepID, IdempotencyKey: st.Key, Approved: st.Approved, Args: sel.Args})
+	// Per-step context: the watchdog can cancel just this step (cause ErrStalled) without killing the task.
+	stepCtx, stepCancel := context.WithCancelCause(ctx)
+	defer stepCancel(nil)
+	a.mu.Lock()
+	if c := a.running[t.ID]; c != nil {
+		c.stepCancel.Store(stepCancel)
+	}
+	a.mu.Unlock()
+	a.setActivity(t.ID, Activity{Phase: "running", Stage: "act", Tool: sel.Tool})
+	stepCtx = context.WithValue(stepCtx, observerKey{}, func(provider, model, phase string, attempt int) {
+		switch phase {
+		case "retry_wait":
+			a.setActivity(t.ID, Activity{Phase: "retrying", Stage: "act", Tool: sel.Tool, Provider: provider, Model: model, Attempt: attempt, Detail: "backing off before retrying the model call"})
+		case "streaming":
+			a.setActivity(t.ID, Activity{Phase: "waiting", Stage: "act", Tool: sel.Tool, Provider: provider, Model: model, Detail: "receiving model output"})
+		default:
+			a.setActivity(t.ID, Activity{Phase: "waiting", Stage: "act", Tool: sel.Tool, Provider: provider, Model: model, Attempt: attempt, Detail: "waiting for model response"})
+		}
+	})
+	out, err := a.tools.Execute(stepCtx, sel.Tool, &tools.Call{TaskID: t.ID, StepID: st.StepID, IdempotencyKey: st.Key, Approved: st.Approved, Args: sel.Args})
+	if err != nil && errors.Is(context.Cause(stepCtx), ErrStalled) && ctx.Err() == nil {
+		err = fmt.Errorf("%w (%s)", ErrStalled, sel.Tool)
+	}
 	act := ActOutput{Output: normalize(out), Err: err, DurationMS: float64(time.Since(start).Microseconds()) / 1000}
 	if err != nil {
 		act.Error = err.Error()
@@ -594,6 +617,9 @@ func isTransient(err error) bool {
 		}
 		return false
 	}
+	if errors.Is(err, ErrStalled) {
+		return true
+	}
 	if errors.Is(err, providers.ErrAllUnavailable) {
 		// A temporary outage (providers were tried and failed) gets a bounded retry; "nothing configured" does not.
 		return strings.Contains(err.Error(), "tried")
@@ -640,6 +666,8 @@ func (a *Agent) stageReflect(ctx context.Context, t *memory.Task, cp *Checkpoint
 	a.observe(ctx, t.ID, st.StepID, "reflect", kind, r.Summary, map[string]any{"decision": r.Decision})
 	return r
 }
+
+type observerKey struct{}
 
 // extendForApproval turns an autopilot "needs_approval" result into an approval-gated action plus a resumed autopilot.
 func extendForApproval(step planner.PlanStep, act ActOutput) []planner.PlanStep {

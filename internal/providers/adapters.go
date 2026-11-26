@@ -1,9 +1,12 @@
 package providers
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,6 +36,7 @@ func NewGroq(cfg config.ProviderConfig) *Groq { return &Groq{cfg: cfg, client: n
 func (g *Groq) Name() string               { return "groq" }
 func (g *Groq) Model(string) string        { return g.cfg.Model }
 func (g *Groq) Configured() bool           { return g.cfg.APIKey != "" }
+func (g *Groq) CallTimeout() time.Duration { return g.cfg.Timeout }
 func (g *Groq) Capabilities() Capabilities { return ModelCaps("groq", g.cfg.Model) }
 
 // Probe checks the key and reachability via the model list (no generation cost).
@@ -92,6 +96,7 @@ func NewGemini(cfg config.ProviderConfig) *Gemini {
 func (g *Gemini) Name() string               { return "gemini" }
 func (g *Gemini) Model(string) string        { return g.cfg.Model }
 func (g *Gemini) Configured() bool           { return g.cfg.APIKey != "" }
+func (g *Gemini) CallTimeout() time.Duration { return g.cfg.Timeout }
 func (g *Gemini) Capabilities() Capabilities { return ModelCaps("gemini", g.cfg.Model) }
 
 // Probe checks the key and reachability via the model list (no generation cost).
@@ -167,6 +172,7 @@ func NewCohere(cfg config.ProviderConfig) *Cohere {
 func (c *Cohere) Name() string               { return "cohere" }
 func (c *Cohere) Model(string) string        { return c.cfg.Model }
 func (c *Cohere) Configured() bool           { return c.cfg.APIKey != "" }
+func (c *Cohere) CallTimeout() time.Duration { return c.cfg.Timeout }
 func (c *Cohere) Capabilities() Capabilities { return ModelCaps("cohere", c.cfg.Model) }
 
 // Probe checks the key and reachability via the model list (no generation cost).
@@ -245,6 +251,7 @@ func (o *Ollama) Model(taskType string) string {
 	return o.cfg.Model
 }
 func (o *Ollama) Configured() bool           { return o.cfg.Enabled && o.cfg.BaseURL != "" }
+func (o *Ollama) CallTimeout() time.Duration { return o.cfg.Timeout }
 func (o *Ollama) Capabilities() Capabilities { return ModelCaps("ollama", o.cfg.Model) }
 
 type ollamaResp struct {
@@ -260,22 +267,117 @@ func (o *Ollama) Chat(ctx context.Context, req Request) (*Response, error) {
 	body := map[string]any{
 		"model":    model,
 		"messages": allMessages(req),
-		"stream":   false,
+		"stream":   true, // streamed so a stalled generation is detected instead of waiting forever
 		"options":  map[string]any{"temperature": req.Temperature, "num_predict": maxTokens(req)},
 	}
 	if req.JSON {
 		body["format"] = "json"
 	}
-	var out ollamaResp
+	b, _ := json.Marshal(body)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(o.cfg.BaseURL, "/")+"/api/chat", bytes.NewReader(b))
+	if err != nil {
+		return nil, &Error{Provider: o.Name(), Class: ClassBadRequest, Msg: "invalid request"}
+	}
+	hreq.Header.Set("Content-Type", "application/json")
 	start := time.Now()
-	if err := postJSON(ctx, o.client, "ollama", strings.TrimRight(o.cfg.BaseURL, "/")+"/api/chat", nil, body, &out); err != nil {
-		return nil, err
+	resp, err := o.client.Do(hreq)
+	if err != nil {
+		return nil, AsError(o.Name(), err)
 	}
-	if strings.TrimSpace(out.Message.Content) == "" {
-		return nil, &Error{Provider: "ollama", Class: ClassEmpty, Msg: "no content"}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, &Error{Provider: o.Name(), Status: resp.StatusCode, Class: classifyStatus(resp.StatusCode), Msg: strings.TrimSpace(string(data))}
 	}
-	return &Response{Text: out.Message.Content, Provider: "ollama", Model: model,
-		InputTokens: out.PromptEvalCount, OutputTokens: out.EvalCount, LatencyMS: ms(start)}, nil
+	type chunk struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+		Done            bool   `json:"done"`
+		Error           string `json:"error"`
+		PromptEvalCount int    `json:"prompt_eval_count"`
+		EvalCount       int    `json:"eval_count"`
+	}
+	lines := make(chan []byte, 64)
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 64*1024), 4<<20)
+		for sc.Scan() {
+			line := append([]byte(nil), sc.Bytes()...)
+			select {
+			case lines <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+		readErr <- sc.Err()
+	}()
+	first, idle := o.cfg.FirstTokenTimeout, o.cfg.StallTimeout
+	if first <= 0 {
+		first = 120 * time.Second
+	}
+	if idle <= 0 {
+		idle = 30 * time.Second
+	}
+	timer := time.NewTimer(first)
+	defer timer.Stop()
+	var sb strings.Builder
+	var final chunk
+	got := false
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, AsError(o.Name(), ctx.Err())
+		case <-timer.C:
+			cancel()
+			phase := "first output"
+			wait := first
+			if got {
+				phase, wait = "further output", idle
+			}
+			return nil, &Error{Provider: o.Name(), Class: ClassTimeout, Msg: fmt.Sprintf("stalled: no %s for %s", phase, wait)}
+		case line, ok := <-lines:
+			if !ok {
+				if err := <-readErr; err != nil && ctx.Err() == nil {
+					return nil, &Error{Provider: o.Name(), Class: ClassNetwork, Msg: "stream read failed: " + err.Error()}
+				}
+				return nil, &Error{Provider: o.Name(), Class: ClassServer, Msg: "incomplete response: stream ended before completion"}
+			}
+			var c chunk
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(line, &c); err != nil {
+				return nil, &Error{Provider: o.Name(), Class: ClassServer, Msg: "invalid stream chunk"}
+			}
+			if c.Error != "" {
+				return nil, &Error{Provider: o.Name(), Class: ClassServer, Msg: c.Error}
+			}
+			if !got && req.Observer != nil {
+				req.Observer(o.Name(), model, "streaming", 0)
+			}
+			got = true
+			sb.WriteString(c.Message.Content)
+			if c.Done {
+				final = c
+				if strings.TrimSpace(sb.String()) == "" {
+					return nil, &Error{Provider: o.Name(), Class: ClassEmpty, Msg: "no content"}
+				}
+				return &Response{Text: sb.String(), Provider: o.Name(), Model: model, InputTokens: final.PromptEvalCount, OutputTokens: final.EvalCount, LatencyMS: ms(start)}, nil
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(idle)
+		}
+	}
 }
 
 // Probe checks Ollama is reachable and the configured model is installed.

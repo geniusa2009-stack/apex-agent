@@ -85,7 +85,8 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	if ps == nil {
 		ps = providers.FromConfig(cfg)
 	}
-	ropt := providers.RouterOptions{MaxRetries: cfg.MaxRetries, Order: cfg.ProviderOrder, MaxCostClass: cfg.MaxCostClass}
+	ropt := providers.RouterOptions{MaxRetries: cfg.MaxRetries, Order: cfg.ProviderOrder, MaxCostClass: cfg.MaxCostClass,
+		CallTimeout: cfg.LLMCallTimeout, MaxBackoff: cfg.BackoffMax}
 	if o.RouterOpt != nil {
 		ropt = *o.RouterOpt
 	}
@@ -136,7 +137,7 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	rs := &research.Service{Search: searcher, Fetcher: fetcher}
 	reg := tools.NewRegistry(store, m, bus, log)
 	tools.RegisterBuiltins(reg, tools.Deps{Browser: bc, Sandbox: sandbox, Research: rs, Store: store, Guard: security.NewPathGuard(cfg.WorkspacePaths), Metrics: m})
-	aopt := agent.Options{Workers: cfg.Workers, TaskDeadline: cfg.TaskDeadline}
+	aopt := agent.Options{Workers: cfg.Workers, TaskDeadline: cfg.TaskDeadline, MaxRetries: cfg.StepMaxRetries, StallTimeout: cfg.StepStallTimeout}
 	if o.AgentOpt != nil {
 		aopt = *o.AgentOpt
 	}

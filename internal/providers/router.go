@@ -318,9 +318,17 @@ func (r *Router) Chat(ctx context.Context, req Request) (*Response, error) {
 			}
 			attempts++
 			callStart := r.now()
-			callCtx, cancel := ctx, context.CancelFunc(func() {})
-			if r.opts.CallTimeout > 0 {
-				callCtx, cancel = context.WithTimeout(ctx, r.opts.CallTimeout)
+			// Every attempt is bounded: the provider's own timeout, capped by the router's call timeout.
+			limit := r.opts.CallTimeout
+			if tp, ok := p.(Timeouter); ok && tp.CallTimeout() > 0 && (limit <= 0 || tp.CallTimeout() < limit) {
+				limit = tp.CallTimeout()
+			}
+			if limit <= 0 {
+				limit = 150 * time.Second
+			}
+			callCtx, cancel := context.WithTimeout(ctx, limit)
+			if req.Observer != nil {
+				req.Observer(name, p.Model(req.TaskType), "calling", attempt+1)
 			}
 			resp, err := p.Chat(callCtx, req)
 			cancel()
@@ -356,6 +364,9 @@ func (r *Router) Chat(ctx context.Context, req Request) (*Response, error) {
 			}
 			if !pe.Retryable() || attempt == r.opts.MaxRetries {
 				break
+			}
+			if req.Observer != nil {
+				req.Observer(name, p.Model(req.TaskType), "retry_wait", attempt+1)
 			}
 			if err := r.sleep(ctx, Backoff(r.opts.BaseBackoff, r.opts.MaxBackoff, attempt)); err != nil {
 				return nil, err
