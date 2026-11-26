@@ -40,7 +40,9 @@ func main() {
 	case "browser-report":
 		err = summarizeBrowser(filepath.Join("docs", "eval", "BROWSER.json"), filepath.Join("docs", "eval", "BROWSER.md"))
 	case "providers":
-		err = runProviderEval(ctx, filepath.Join("docs", "eval", "PROVIDERS.md"))
+		dctx, cancel := context.WithTimeout(ctx, envDurOr("APEX_EVAL_DEADLINE", 60*time.Minute))
+		defer cancel()
+		err = runProviderEval(dctx, filepath.Join("docs", "eval", "PROVIDERS.md"))
 	case "programming-report":
 		files, _ := filepath.Glob(filepath.Join("docs", "eval", "programming-*.json"))
 		err = summarizeProgramming(files, filepath.Join("docs", "eval", "PROGRAMMING.md"))

@@ -77,6 +77,7 @@ assert chunk([], 3) == []`),
 type provStat struct {
 	Provider, Model string
 	Reachable       bool
+	Status          string // why it was not tested
 	OK, N           map[string]int
 	Errors          int
 	Latencies       []float64
@@ -95,17 +96,24 @@ func runProviderEval(ctx context.Context, out string) error {
 		st := &provStat{Provider: p.Name(), Model: p.Model(""), OK: map[string]int{}, N: map[string]int{}}
 		stats = append(stats, st)
 		if !p.Configured() {
+			st.Status = "live testing unavailable (no API key)"
 			continue
 		}
 		if pr, ok := p.(providers.Prober); ok {
-			if err := pr.Probe(ctx); err != nil {
+			pctx, pcancel := context.WithTimeout(ctx, 30*time.Second)
+			err := pr.Probe(pctx)
+			pcancel()
+			if err != nil {
+				st.Status = "unreachable: " + strings.ReplaceAll(err.Error(), "|", "/")
 				fmt.Printf("%s: not reachable: %v\n", p.Name(), err)
 				continue
 			}
 		}
 		st.Reachable = true
 		// Warm-up (model load) is excluded from latency statistics.
-		_, _ = p.Chat(ctx, providers.Request{Messages: []providers.Message{{Role: "user", Content: "Reply with OK."}}, MaxTokens: 5})
+		wctx, wcancel := context.WithTimeout(ctx, 3*time.Minute)
+		_, _ = p.Chat(wctx, providers.Request{Messages: []providers.Message{{Role: "user", Content: "Reply with OK."}}, MaxTokens: 5})
+		wcancel()
 		for _, c := range cases {
 			cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 			start := time.Now()
@@ -131,7 +139,7 @@ func runProviderEval(ctx context.Context, out string) error {
 	b.WriteString("| Provider / model | Reachable | Classification (JSON) | Arabic understanding | Code (hidden tests) | Overall | p50 ms | p95 ms | Errors |\n|---|---|---:|---:|---:|---:|---:|---:|---:|\n")
 	for _, st := range stats {
 		if !st.Reachable {
-			fmt.Fprintf(&b, "| %s / %s | no (not configured or unreachable) | – | – | – | – | – | – | – |\n", st.Provider, st.Model)
+			fmt.Fprintf(&b, "| %s / %s | %s | – | – | – | – | – | – | – |\n", st.Provider, st.Model, st.Status)
 			continue
 		}
 		okAll, nAll := 0, 0
@@ -144,5 +152,31 @@ func runProviderEval(ctx context.Context, out string) error {
 			st.OK["code"], st.N["code"], pct(okAll, nAll), metrics.Quantile(st.Latencies, 0.5), metrics.Quantile(st.Latencies, 0.95), st.Errors)
 	}
 	b.WriteString("\np95 over 11 calls is indicative only. Providers without keys are listed but were not tested: no claim is made about them.\n")
+	// Measured recommendation per category: most successes, then lower p50 latency. Only reachable, tested models qualify.
+	b.WriteString("\n## Measured best per category (tested models only)\n\n| Category | Best | Score | Runner-up |\n|---|---|---|---|\n")
+	for _, cat := range []string{"classify", "arabic", "code"} {
+		var cands []*provStat
+		for _, st := range stats {
+			if st.Reachable && st.N[cat] > 0 {
+				cands = append(cands, st)
+			}
+		}
+		sort.SliceStable(cands, func(i, j int) bool {
+			if cands[i].OK[cat] != cands[j].OK[cat] {
+				return cands[i].OK[cat] > cands[j].OK[cat]
+			}
+			return metrics.Quantile(cands[i].Latencies, 0.5) < metrics.Quantile(cands[j].Latencies, 0.5)
+		})
+		if len(cands) == 0 {
+			fmt.Fprintf(&b, "| %s | – (no tested model) | – | – |\n", cat)
+			continue
+		}
+		ru := "–"
+		if len(cands) > 1 {
+			ru = fmt.Sprintf("%s (%d/%d)", cands[1].Provider, cands[1].OK[cat], cands[1].N[cat])
+		}
+		fmt.Fprintf(&b, "| %s | %s | %d/%d | %s |\n", cat, cands[0].Provider, cands[0].OK[cat], cands[0].N[cat], ru)
+	}
+	b.WriteString("\nWith 3–5 cases per category, differences of one case are not significant. The router's per-task-type success statistics (`/providers`, `success_rate_by_task`) accumulate from real tasks and override these priors once a provider has ≥3 outcomes for a task type.\n")
 	return os.WriteFile(out, []byte(b.String()), 0o644)
 }
