@@ -1,0 +1,1186 @@
+[
+  {
+    "method": "fts_only (phase-1 baseline)",
+    "top1_correct": 18,
+    "top1_total": 23,
+    "recall_at_3": 20,
+    "reuse_true_positive": 1,
+    "reuse_false_positive": 0,
+    "reuse_false_negative": 15,
+    "cross_lingual_top1": 5,
+    "cross_lingual_total": 7,
+    "avg_query_ms": 2.027769230769231,
+    "rows": [
+      {
+        "Query": "Create a function to reverse the characters of a text",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "new request specifies unit (char)"
+        ],
+        "Correct": false
+      },
+      {
+        "Query": "اعمل دالة تعكس ترتيب الحروف في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "unit differs: char vs word"
+        ],
+        "Correct": false
+      },
+      {
+        "Query": "اكتبلي فانكشن تقلب السترنج",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "stored solution specifies unit (word)"
+        ],
+        "Correct": false
+      },
+      {
+        "Query": "اكتب دالة تتحقق إذا كان الرقم أولي",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "function to test whether an integer is prime",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "دالة ترجع رقم فيبوناتشي رقم n",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "count how many vowels appear in a string",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "احسب عدد الحروف المتحركة في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "element differs: number+text vs text",
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "remove repeated items from a list but keep the original order",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "is this string a palindrome",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتأكد إن النص متناظر",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "get the largest element of a list",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that computes the factorial of n recursively",
+        "TopID": 7,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "stored solution specifies approach (recursive)"
+        ],
+        "Correct": false
+      },
+      {
+        "Query": "merge two already sorted arrays into one sorted array",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "ادمج قائمتين مرتبتين",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "flatten a list of lists of any depth",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      },
+      {
+        "Query": "Write a Python function that converts Celsius to Fahrenheit",
+        "Kind": "exact",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 1,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "Write a Python function that sorts a list of numbers in descending order",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "compute the factorial of n iteratively",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that computes the factorial of n recursively",
+        "TopID": 7,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "approach differs: iterative vs recursive"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "sum the odd numbers in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sums the even numbers in a list",
+        "TopID": 8,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "parity differs: odd vs even"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "find the minimum value in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "extreme differs: min vs max"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "return the first 10 Fibonacci numbers",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "numbers differ: [10] vs []"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "count the words in a text",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "aggregate differs: count vs count+frequency"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة ترتب الأرقام تنازلياً",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "download a file from a URL",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      },
+      {
+        "Query": "connect to a PostgreSQL database",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      },
+      {
+        "Query": "اعمل سيرفر HTTP بسيط",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 1.03,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      }
+    ]
+  },
+  {
+    "method": "fts+keywords (normalized)",
+    "top1_correct": 21,
+    "top1_total": 23,
+    "recall_at_3": 23,
+    "reuse_true_positive": 7,
+    "reuse_false_positive": 0,
+    "reuse_false_negative": 9,
+    "cross_lingual_top1": 7,
+    "cross_lingual_total": 7,
+    "avg_query_ms": 1.1861538461538461,
+    "rows": [
+      {
+        "Query": "Create a function to reverse the characters of a text",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 0.439,
+        "Reusable": false,
+        "Differences": [
+          "unit differs: char vs word"
+        ],
+        "Correct": false
+      },
+      {
+        "Query": "اعمل دالة تعكس ترتيب الحروف في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.502,
+        "Reusable": false,
+        "Differences": [
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتبلي فانكشن تقلب السترنج",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.902,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتحقق إذا كان الرقم أولي",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 1.03,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "function to test whether an integer is prime",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 1.03,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "دالة ترجع رقم فيبوناتشي رقم n",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 1.03,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "count how many vowels appear in a string",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 0.697,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "احسب عدد الحروف المتحركة في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 0.63,
+        "Reusable": false,
+        "Differences": [
+          "element differs: number+text vs text",
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "remove repeated items from a list but keep the original order",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 0.666,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "is this string a palindrome",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 0.697,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتأكد إن النص متناظر",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 1.03,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "get the largest element of a list",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 0.432,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "merge two already sorted arrays into one sorted array",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.744,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "ادمج قائمتين مرتبتين",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.697,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "flatten a list of lists of any depth",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.459,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      },
+      {
+        "Query": "Write a Python function that converts Celsius to Fahrenheit",
+        "Kind": "exact",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 1,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "Write a Python function that sorts a list of numbers in descending order",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 0.808,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "compute the factorial of n iteratively",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that computes the factorial of n recursively",
+        "TopID": 7,
+        "Score": 0.697,
+        "Reusable": false,
+        "Differences": [
+          "approach differs: iterative vs recursive"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "sum the odd numbers in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sums the even numbers in a list",
+        "TopID": 8,
+        "Score": 0.763,
+        "Reusable": false,
+        "Differences": [
+          "parity differs: odd vs even"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "find the minimum value in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 0.763,
+        "Reusable": false,
+        "Differences": [
+          "extreme differs: min vs max"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "return the first 10 Fibonacci numbers",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 0.808,
+        "Reusable": false,
+        "Differences": [
+          "numbers differ: [10] vs []"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "count the words in a text",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 0.863,
+        "Reusable": false,
+        "Differences": [
+          "aggregate differs: count vs count+frequency"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة ترتب الأرقام تنازلياً",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 0.697,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "download a file from a URL",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 0.43,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      },
+      {
+        "Query": "connect to a PostgreSQL database",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 0.363,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      },
+      {
+        "Query": "اعمل سيرفر HTTP بسيط",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.363,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": false
+      }
+    ]
+  },
+  {
+    "method": "embeddings_only",
+    "top1_correct": 23,
+    "top1_total": 23,
+    "recall_at_3": 23,
+    "reuse_true_positive": 6,
+    "reuse_false_positive": 0,
+    "reuse_false_negative": 10,
+    "cross_lingual_top1": 7,
+    "cross_lingual_total": 7,
+    "avg_query_ms": 26.09515384615385,
+    "rows": [
+      {
+        "Query": "Create a function to reverse the characters of a text",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.691,
+        "Reusable": false,
+        "Differences": [
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اعمل دالة تعكس ترتيب الحروف في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.605,
+        "Reusable": false,
+        "Differences": [
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتبلي فانكشن تقلب السترنج",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.683,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتحقق إذا كان الرقم أولي",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 0.744,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "function to test whether an integer is prime",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 0.815,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "دالة ترجع رقم فيبوناتشي رقم n",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 0.661,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "count how many vowels appear in a string",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 0.82,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "احسب عدد الحروف المتحركة في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 0.455,
+        "Reusable": false,
+        "Differences": [
+          "element differs: number+text vs text",
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "remove repeated items from a list but keep the original order",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 0.652,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "is this string a palindrome",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 0.63,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتأكد إن النص متناظر",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 0.77,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "get the largest element of a list",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 0.668,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "merge two already sorted arrays into one sorted array",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.724,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "ادمج قائمتين مرتبتين",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.524,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "flatten a list of lists of any depth",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that flattens a nested list",
+        "TopID": 15,
+        "Score": 0.705,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "Write a Python function that converts Celsius to Fahrenheit",
+        "Kind": "exact",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 1,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "Write a Python function that sorts a list of numbers in descending order",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 0.848,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "compute the factorial of n iteratively",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that computes the factorial of n recursively",
+        "TopID": 7,
+        "Score": 0.685,
+        "Reusable": false,
+        "Differences": [
+          "approach differs: iterative vs recursive"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "sum the odd numbers in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sums the even numbers in a list",
+        "TopID": 8,
+        "Score": 0.637,
+        "Reusable": false,
+        "Differences": [
+          "parity differs: odd vs even"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "find the minimum value in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 0.609,
+        "Reusable": false,
+        "Differences": [
+          "extreme differs: min vs max"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "return the first 10 Fibonacci numbers",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 0.692,
+        "Reusable": false,
+        "Differences": [
+          "numbers differ: [10] vs []"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "count the words in a text",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 0.641,
+        "Reusable": false,
+        "Differences": [
+          "aggregate differs: count vs count+frequency"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة ترتب الأرقام تنازلياً",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 0.682,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "download a file from a URL",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 0.246,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "connect to a PostgreSQL database",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.2,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اعمل سيرفر HTTP بسيط",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.222,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      }
+    ]
+  },
+  {
+    "method": "hybrid (production)",
+    "top1_correct": 23,
+    "top1_total": 23,
+    "recall_at_3": 23,
+    "reuse_true_positive": 13,
+    "reuse_false_positive": 0,
+    "reuse_false_negative": 3,
+    "cross_lingual_top1": 7,
+    "cross_lingual_total": 7,
+    "avg_query_ms": 27.255576923076923,
+    "rows": [
+      {
+        "Query": "Create a function to reverse the characters of a text",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.593,
+        "Reusable": false,
+        "Differences": [
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اعمل دالة تعكس ترتيب الحروف في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.574,
+        "Reusable": false,
+        "Differences": [
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتبلي فانكشن تقلب السترنج",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.748,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتحقق إذا كان الرقم أولي",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 0.83,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "function to test whether an integer is prime",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a number is prime",
+        "TopID": 3,
+        "Score": 0.88,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "دالة ترجع رقم فيبوناتشي رقم n",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 0.772,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "count how many vowels appear in a string",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 0.783,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "احسب عدد الحروف المتحركة في النص",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that counts the vowels in a string",
+        "TopID": 5,
+        "Score": 0.508,
+        "Reusable": false,
+        "Differences": [
+          "element differs: number+text vs text",
+          "new request specifies unit (char)"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "remove repeated items from a list but keep the original order",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 0.656,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "is this string a palindrome",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 0.65,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة تتأكد إن النص متناظر",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that checks if a string is a palindrome",
+        "TopID": 9,
+        "Score": 0.848,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "get the largest element of a list",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 0.597,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "merge two already sorted arrays into one sorted array",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.73,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "ادمج قائمتين مرتبتين",
+        "Kind": "cross_lingual",
+        "Top": "Write a Python function that merges two sorted lists",
+        "TopID": 13,
+        "Score": 0.576,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "flatten a list of lists of any depth",
+        "Kind": "paraphrase",
+        "Top": "Write a Python function that flattens a nested list",
+        "TopID": 15,
+        "Score": 0.611,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "Write a Python function that converts Celsius to Fahrenheit",
+        "Kind": "exact",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 1,
+        "Reusable": true,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "Write a Python function that sorts a list of numbers in descending order",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 0.836,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "compute the factorial of n iteratively",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that computes the factorial of n recursively",
+        "TopID": 7,
+        "Score": 0.688,
+        "Reusable": false,
+        "Differences": [
+          "approach differs: iterative vs recursive"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "sum the odd numbers in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sums the even numbers in a list",
+        "TopID": 8,
+        "Score": 0.675,
+        "Reusable": false,
+        "Differences": [
+          "parity differs: odd vs even"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "find the minimum value in a list",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that finds the maximum value in a list",
+        "TopID": 10,
+        "Score": 0.655,
+        "Reusable": false,
+        "Differences": [
+          "extreme differs: min vs max"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "return the first 10 Fibonacci numbers",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that returns the n-th Fibonacci number",
+        "TopID": 4,
+        "Score": 0.726,
+        "Reusable": false,
+        "Differences": [
+          "numbers differ: [10] vs []"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "count the words in a text",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that counts word frequencies in a text",
+        "TopID": 11,
+        "Score": 0.708,
+        "Reusable": false,
+        "Differences": [
+          "aggregate differs: count vs count+frequency"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "اكتب دالة ترتب الأرقام تنازلياً",
+        "Kind": "near_miss",
+        "Top": "Write a Python function that sorts a list of numbers in ascending order",
+        "TopID": 2,
+        "Score": 0.687,
+        "Reusable": false,
+        "Differences": [
+          "order differs: desc vs asc"
+        ],
+        "Correct": true
+      },
+      {
+        "Query": "download a file from a URL",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that removes duplicates from a list while preserving order",
+        "TopID": 6,
+        "Score": 0.197,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "connect to a PostgreSQL database",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that converts Celsius to Fahrenheit",
+        "TopID": 12,
+        "Score": 0.22,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      },
+      {
+        "Query": "اعمل سيرفر HTTP بسيط",
+        "Kind": "unrelated",
+        "Top": "Write a Python function that reverses a string",
+        "TopID": 1,
+        "Score": 0.265,
+        "Reusable": false,
+        "Differences": null,
+        "Correct": true
+      }
+    ]
+  }
+]

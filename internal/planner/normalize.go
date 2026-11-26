@@ -28,6 +28,8 @@ var arLexicon = []struct {
 	{[]string{"فردي", "فردية"}, "odd"},
 	{[]string{"مجموع", "اجمع", "جمع", "يجمع", "تجمع"}, "sum"},
 	{[]string{"متوسط", "معدل"}, "average mean"},
+	{[]string{"القاسم المشترك الأكبر", "القاسم المشترك الاكبر", "قاسم مشترك أكبر"}, "gcd greatest common divisor"},
+	{[]string{"المضاعف المشترك الأصغر", "المضاعف المشترك الاصغر"}, "lcm least common multiple"},
 	{[]string{"اكبر", "أكبر", "اعلى", "أعلى", "ماكس"}, "maximum largest"},
 	{[]string{"اصغر", "أصغر", "اقل", "أقل", "مين"}, "minimum smallest"},
 	{[]string{"عد", "عدد مرات", "تكرار", "يتكرر", "متكرر", "مكرر", "مكررة"}, "count duplicates frequency"},
@@ -141,11 +143,12 @@ func NormalizeIntent(text string) string {
 			}
 		}
 	}
-	// Multi-word phrases first.
+	// Multi-word phrases first; their words are consumed so parts of a phrase are not glossed again.
 	for _, e := range arLexicon {
 		for _, st := range e.stems {
 			if strings.Contains(st, " ") && strings.Contains(low, st) {
 				add(e.en)
+				low = strings.ReplaceAll(low, st, " ")
 			}
 		}
 	}

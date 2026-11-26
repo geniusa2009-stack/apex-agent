@@ -23,7 +23,9 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "memory":
-		err = runMemoryEval(ctx, envOr("OLLAMA_BASE_URL", "http://localhost:11434"), filepath.Join("docs", "eval", "MEMORY.md"))
+		err = runMemoryEval(ctx, envOr("OLLAMA_BASE_URL", "http://localhost:11434"), filepath.Join("docs", "eval", "MEMORY-dev.md"))
+	case "memory-test":
+		err = runMemoryTest(ctx, envOr("OLLAMA_BASE_URL", "http://localhost:11434"), filepath.Join("docs", "eval", "MEMORY.md"))
 	case "programming-validate":
 		err = validateHarness(ctx)
 	case "programming":

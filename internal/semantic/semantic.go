@@ -194,10 +194,51 @@ var qualifiers = map[string][2]string{
 	"word": {"unit", "word"}, "character": {"unit", "char"}, "letter": {"unit", "char"}, "char": {"unit", "char"}, "line": {"unit", "line"}, "sentence": {"unit", "sentence"},
 	"sum": {"aggregate", "sum"}, "total": {"aggregate", "sum"}, "average": {"aggregate", "avg"}, "mean": {"aggregate", "avg"}, "count": {"aggregate", "count"},
 	"product": {"aggregate", "product"}, "frequency": {"aggregate", "frequency"}, "frequencie": {"aggregate", "frequency"}, "occurrence": {"aggregate", "frequency"},
+	"sorted": {"sortedness", "sorted"}, "unsorted": {"sortedness", "unsorted"},
+	"read": {"io", "read"}, "load": {"io", "read"}, "parse": {"io", "read"}, "write": {"io", "write"}, "save": {"io", "write"}, "dump": {"io", "write"},
+	"get": {"method", "get"}, "post": {"method", "post"}, "put": {"method", "put"}, "patch": {"method", "patch"},
+	"string": {"element", "text"}, "text": {"element", "text"}, "number": {"element", "number"}, "integer": {"element", "number"}, "int": {"element", "number"},
+	"ignore": {"negation", "neg"}, "ignoring": {"negation", "neg"}, "skip": {"negation", "neg"}, "only": {"scope", "only"}, "onelevel": {"depth", "one"},
+	"modulo": {"modulo", "mod"}, "mod": {"modulo", "mod"},
+	"lowercase": {"casexform", "lower"}, "uppercase": {"casexform", "upper"}, "capitalize": {"casexform", "capital"}, "capital": {"casexform", "capital"},
+	"shallow": {"copydepth", "shallow"}, "deep": {"copydepth", "deep"},
+	"vowel": {"letterclass", "vowel"}, "consonant": {"letterclass", "consonant"},
+	"divisor": {"gcdlcm", "gcd"}, "gcd": {"gcdlcm", "gcd"}, "multiple": {"gcdlcm", "lcm"}, "lcm": {"gcdlcm", "lcm"},
+	"linear": {"searchalgo", "linear"}, "binary": {"searchalgo", "binary"},
+	"email": {"contact", "email"}, "phone": {"contact", "phone"}, "url": {"contact", "url"},
+	"transpose": {"matrixop", "transpose"}, "multiplie": {"matrixop", "multiply"}, "multiply": {"matrixop", "multiply"},
+	"substring": {"granularity", "substring"},
+	"groups":    {"shape", "groups"}, "all": {"shape", "all"}, "below": {"bound", "below"}, "under": {"bound", "below"}, "equal": {"partition", "equal"},
+}
+
+// units whose ORDER matters in conversions ("A to B" vs "B to A").
+var convUnits = []string{"celsius", "fahrenheit", "kelvin", "json", "yaml", "xml", "csv", "binary", "decimal", "hexadecimal", "bytes", "seconds", "minutes", "miles", "km"}
+
+func unitOrder(text string) []string {
+	low := strings.ToLower(text + " " + planner.NormalizeIntent(text))
+	type pos struct {
+		u string
+		i int
+	}
+	var ps []pos
+	for _, u := range convUnits {
+		if i := strings.Index(low, u); i >= 0 {
+			ps = append(ps, pos{u, i})
+		}
+	}
+	sort.Slice(ps, func(a, b int) bool { return ps[a].i < ps[b].i })
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.u)
+	}
+	return out
 }
 
 // Groups where mentioning a qualifier on only one side already changes the requirement.
-var strictGroups = map[string]bool{"order": true, "approach": true, "negation": true, "mutation": true, "parity": true, "rank": true}
+var strictGroups = map[string]bool{"order": true, "approach": true, "negation": true, "mutation": true, "parity": true, "rank": true,
+	"scope": true, "depth": true, "modulo": true, "granularity": true, "shape": true, "bound": true, "partition": true,
+	"unit": true, // a request about words/lines/characters is not the same task as an unqualified one (safety over recall)
+}
 
 var numRe = regexp.MustCompile(`\b\d+(\.\d+)?\b`)
 
@@ -228,6 +269,7 @@ func qualifierValues(text string) map[string]map[string]bool {
 	low := strings.ToLower(text + " " + planner.NormalizeIntent(text))
 	low = strings.ReplaceAll(low, "in place", "inplace")
 	low = strings.ReplaceAll(low, "in-place", "inplace")
+	low = strings.ReplaceAll(low, "one level", "onelevel")
 	for _, w := range strings.FieldsFunc(low, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r > 127) }) {
 		for _, cand := range []string{w, stem(w)} {
 			if q, ok := qualifiers[cand]; ok {
@@ -260,6 +302,14 @@ func Differences(query, stored string) []string {
 	for grp, vb := range gb {
 		if ga[grp] == nil && strictGroups[grp] {
 			diffs = append(diffs, fmt.Sprintf("stored solution specifies %s (%s)", grp, keys(vb)))
+		}
+	}
+	if ua, ub := unitOrder(query), unitOrder(stored); len(ua) >= 2 && len(ub) >= 2 && strings.Join(ua, ">") != strings.Join(ub, ">") {
+		sa, sb := append([]string(nil), ua...), append([]string(nil), ub...)
+		sort.Strings(sa)
+		sort.Strings(sb)
+		if strings.Join(sa, ",") == strings.Join(sb, ",") {
+			diffs = append(diffs, fmt.Sprintf("direction differs: %s vs %s", strings.Join(ua, "→"), strings.Join(ub, "→")))
 		}
 	}
 	na, nb := numRe.FindAllString(query, -1), numRe.FindAllString(stored, -1)
