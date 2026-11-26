@@ -36,6 +36,7 @@ type multiPlatform struct {
 	lesson   int
 	sections [][]section
 	clicks   int
+	gate     bool // the lesson ends with the platform's own "فهمت" comprehension check
 	srv      *httptest.Server
 }
 
@@ -204,8 +205,13 @@ func (p *multiPlatform) page() map[string]any {
 	if p.lesson < len(p.sections)-1 {
 		controls = append(controls, map[string]any{"role": "link", "name": "الانتقال إلى الدرس التالي"})
 	}
+	body := strings.Join(text, "\n")
+	if p.gate {
+		body += "\nتحقق من النقاط الأساسية\nتحقّق مما تعلمته في هذا الدرس. تحقق من البنود أدناه واضغط على زر فهمت"
+		controls = append(controls, map[string]any{"role": "button", "name": "فهمت"})
+	}
 	return map[string]any{"url": p.url(), "title": "Lesson", "page_type": "exercise", "state": "ready",
-		"text": strings.Join(text, "\n"), "headings": []any{"Lesson"}, "controls": controls, "editors": editors,
+		"text": body, "headings": []any{"Lesson"}, "controls": controls, "editors": editors,
 		"success": []any{}, "errors": []any{}, "loading": []any{}, "dialogs": []any{}, "tables": []any{}, "regions": []any{}, "menus": []any{}, "code_blocks": 1}
 }
 
@@ -513,6 +519,41 @@ func TestQureoSessionSolvesAComputedValueAgainstTheRevealedPanel(t *testing.T) {
 			}
 			if !p.sections[0][0].opened {
 				t.Fatal("the example panel was never opened on the page")
+			}
+			return
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	t.Fatalf("session did not finish: %+v", e.app.Agent.QureoSessionView())
+}
+
+// A lesson that ends with the platform's own comprehension check cannot be walked past: the "فهمت" confirmation and
+// the questions behind it belong to the learner. The session records that, and stops with a reason that says so,
+// instead of calling the page finished or forcing the gate.
+func TestQureoSessionStopsAtTheLearnersComprehensionCheck(t *testing.T) {
+	t.Setenv("QUREO_ENGINE_URL", "")
+	t.Setenv("QUREO_ENGINE_TOKEN", "")
+	p := newMultiPlatform(t)
+	p.sections = [][]section{{{statement: "جرّب كتابة الكود!\n(1) اطبع \"alpha\"", echo: []string{"alpha"}}}}
+	p.gate = true
+	// Every exercise is finished, so the session reaches the end of the lesson and its comprehension check.
+	p.sections[0][0].code = `print("alpha")`
+	e := newEnv(t, envOpts{browserURL: p.srv.URL, providers: []providers.Provider{solveReply(`print("alpha")`)}})
+	if _, err := e.app.Agent.StartQureoSession(qureo.Limits{MaxAttemptsPerExercise: 2, MaxDurationSec: 60, CyclePauseMS: 50}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := e.app.Agent.QureoSessionView()
+		if cur == nil {
+			t.Fatal("session disappeared")
+		}
+		if cur.State != qureo.SessionRunning {
+			if !strings.Contains(cur.StopReason, "comprehension check") {
+				t.Fatalf("the session did not name the learner's own gate: %q (%+v)", cur.StopReason, cur)
+			}
+			if p.clicks != 0 {
+				t.Fatalf("the gate must not be forced, but the session clicked %d times", p.clicks)
 			}
 			return
 		}

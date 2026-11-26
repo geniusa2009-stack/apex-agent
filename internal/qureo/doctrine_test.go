@@ -81,3 +81,17 @@ func TestIsErrorLineRecognisesPlatformErrors(t *testing.T) {
 		t.Fatal("a normal output line must not look like an error")
 	}
 }
+
+// The lesson's own comprehension check is the learner's to answer; the agent only reports it.
+func TestLearnerGateReasonNamesTheComprehensionCheck(t *testing.T) {
+	text := "تحقق من النقاط الأساسية\nتحقّق مما تعلمته في هذا الدرس. تحقق من البنود أدناه واضغط على زر \"فهمت\""
+	if got := LearnerGateReason(text, []string{"تشغيل الكود", "فهمت"}); !strings.Contains(got, "comprehension check") {
+		t.Fatalf("the gate was not recognized: %q", got)
+	}
+	if got := LearnerGateReason(text, []string{"تشغيل الكود", "أعد المحاولة"}); got != "" {
+		t.Fatalf("a page without the confirmation control must not be called a gate: %q", got)
+	}
+	if got := LearnerGateReason("جرّب كتابة الكود!\n(1) اطبع \"alpha\"", []string{"فهمت"}); got != "" {
+		t.Fatalf("the word alone, without the key-points step, is not a gate: %q", got)
+	}
+}

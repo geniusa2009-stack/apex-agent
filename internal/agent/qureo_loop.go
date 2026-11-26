@@ -178,6 +178,10 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 			if a.qureoAdvance(ctx, s) {
 				continue
 			}
+			if reason := qureoLearnerGate(pg); reason != "" {
+				a.qureoFinish(s, qureo.SessionBlocked, reason)
+				return
+			}
 			a.qureoFinish(s, qureo.SessionCompleted, "no exercise is visible on this page and no next lesson is reachable")
 			return
 		}
@@ -185,6 +189,10 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		if idx < 0 {
 			if a.qureoAdvance(ctx, s) {
 				continue
+			}
+			if reason := qureoLearnerGate(pg); reason != "" {
+				a.qureoFinish(s, qureo.SessionBlocked, reason)
+				return
 			}
 			a.qureoFinish(s, qureo.SessionCompleted, "every exercise on this page is finished or out of attempts, and no next lesson is reachable")
 			return
@@ -253,6 +261,18 @@ func (a *Agent) qureoNextExercise(s *qureo.Session, url string, editors int) int
 		return i
 	}
 	return -1
+}
+
+// qureoLearnerGate reports the lesson's own comprehension check when the page shows one, so a session that cannot go
+// on says why instead of calling the page finished.
+func qureoLearnerGate(page map[string]any) string {
+	ctrls, _ := page["controls"].([]any)
+	names := make([]string, 0, len(ctrls))
+	for _, raw := range ctrls {
+		c, _ := raw.(map[string]any)
+		names = append(names, fmt.Sprint(c["name"]))
+	}
+	return qureo.LearnerGateReason(fmt.Sprint(page["text"]), names)
 }
 
 // qureoAdvance navigates to the next lesson when the current page is finished.

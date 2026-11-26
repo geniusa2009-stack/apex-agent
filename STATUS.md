@@ -1,6 +1,6 @@
 # APEX — QUREO autonomous worker: status
 
-Updated: 2026-11-26 (milestone 2)
+Updated: 2026-11-26 (milestone 3)
 
 ## What runs today
 
@@ -55,6 +55,12 @@ Live, on the signed-in QUREO page (`chapter/511004/lecture/511004010`):
   lesson is reachable". Final live counters: 3 recorded, 0 attempted, 0 failed.
 - Opened the "مثال: النتيجة" panel automatically and read the value it showed (`مثال: النتيجة / 10`).
 - Recorded an inconclusive exercise with its exact reason and kept going.
+- Reported the lesson's own comprehension check instead of forcing it: after the exercises were done the session
+  stopped `blocked` with "the lesson ends with its own comprehension check: it waits for the learner to confirm
+  «فهمت» and then answer its questions, which unlocks the next lesson. That confirmation is the learner's own, so this
+  session reports it instead of making it".
+- Reported locked exercises as locked when the platform made them read-only after they were finished
+  ("the editor and its run control are both disabled: this exercise is locked"), rather than inventing an outcome.
 
 Fixture (integration tests, clearly not live platform results): every category runs through the real session
 runtime against a scripted platform — solving across a lesson boundary, survey skipping, hidden-example reveal,
@@ -107,6 +113,22 @@ Tests: `TestConsoleShowsExpectedUsesRevealedExampleOutput`, `TestDeterministicUp
 `TestQureoSessionSolvesAComputedValueAgainstTheRevealedPanel`, and a browser-service test that the panel's own text
 excludes the hint list.
 
+## Milestone 3: the platform's own comprehension check
+
+The end of the reachable lecture is not an exercise: it is "تحقق من النقاط الأساسية", a key-points step with a
+declaration checkbox and a "فهمت" button, followed by a message that eight questions and seven correct answers unlock
+the next lesson. On the live page that button is `disabled` with `pointer-events: none` until the declaration is
+ticked, and a click on it times out because the platform refuses it.
+
+That declaration is a statement about a person's understanding, and the questions behind it are the course's
+assessment, so the doctrine's `no-bypass` rule applies and this project's own separation of automated work from human
+mastery applies twice over. The agent does not tick it.
+
+What changed: `qureo.LearnerGateReason` recognizes the gate (the key-points wording plus a "فهمت" control), and a
+session that can no longer advance now ends `blocked` with that reason instead of the vaguer "no next lesson is
+reachable". Tests: `TestLearnerGateReasonNamesTheComprehensionCheck` and
+`TestQureoSessionStopsAtTheLearnersComprehensionCheck`, which also asserts the gate is never clicked.
+
 ## Known limits and next tasks
 
 1. Exercises whose result the platform persists (it keeps showing an old value after a reset) are recorded as already
@@ -115,5 +137,6 @@ excludes the hint list.
    the remaining categories are proven against the scripted platform until more lessons unlock. On the one reachable
    page all three exercises are now finished, so its live evidence is the session recognizing them rather than
    solving them fresh.
-3. Multiple-choice and read-only/expected-error paths still need a live example on this account.
+3. Multiple-choice and read-only/expected-error paths still need a live example on this account, and reaching one
+   requires the learner to pass the lesson's own comprehension check first: the agent will not declare it for them.
 4. The model ladder's local fallback (Ollama) is slow; sessions can sit a minute per model-derived candidate.

@@ -131,6 +131,31 @@ func ClassifySection(text string, editorLocked, runEnabled, hasBlanks bool, choi
 	return SectionPolicy{KindCode, ActSolve, "a code exercise with an editable editor"}
 }
 
+var (
+	// comprehensionGateRe matches the platform's control for the learner's own comprehension declaration.
+	comprehensionGateRe = regexp.MustCompile(`(?i)^\s*(فهمت|فهمتها|أفهمت|i understand|i understood|understood)\s*$`)
+	// keyPointsRe matches the lesson's own key-points step that precedes that declaration.
+	keyPointsRe = regexp.MustCompile(`(?i)(تحقق من النقاط الأساسية|تحقّق من النقاط الأساسية|تحقق مما تعلمته|تحقّق مما تعلمته|check the key points|what you learned)`)
+)
+
+// LearnerGateReason names the lesson's own comprehension check when the page shows one. The platform asks the learner
+// to confirm they understood, and keeps the next lesson shut until they do: that confirmation is a statement about a
+// person's understanding, so the agent reports it and stops instead of making it on their behalf.
+func LearnerGateReason(text string, controlNames []string) string {
+	gate := ""
+	for _, n := range controlNames {
+		if comprehensionGateRe.MatchString(n) {
+			gate = strings.TrimSpace(n)
+			break
+		}
+	}
+	if gate == "" || !keyPointsRe.MatchString(text) {
+		return ""
+	}
+	return "the lesson ends with its own comprehension check: it waits for the learner to confirm \"" + gate +
+		"\" and then answer its questions, which unlocks the next lesson. That confirmation is the learner's own, so this session reports it instead of making it"
+}
+
 // IsErrorLine reports whether a visible line is the platform's error output.
 func IsErrorLine(line string) bool { return errorShownRe.MatchString(line) }
 
