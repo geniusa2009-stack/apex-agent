@@ -5,7 +5,11 @@ export const config = {
   host: process.env.BROWSER_HOST ?? '127.0.0.1',
   headless: (process.env.BROWSER_HEADLESS ?? 'false') !== 'false',
   cdpUrl: process.env.BROWSER_CDP_URL ?? '',
-  artifactsDir: process.env.BROWSER_ARTIFACTS ?? new URL('../artifacts/', import.meta.url).pathname,
+  // A relative BROWSER_ARTIFACTS is resolved against the repository root (where .env files live), not against the
+  // browser-service working directory; otherwise "./browser-service/artifacts" became browser-service/browser-service/….
+  artifactsDir: process.env.BROWSER_ARTIFACTS
+    ? (process.env.BROWSER_ARTIFACTS.startsWith('/') ? process.env.BROWSER_ARTIFACTS : new URL('../../' + process.env.BROWSER_ARTIFACTS.replace(/^\.\//, ''), import.meta.url).pathname)
+    : new URL('../artifacts/', import.meta.url).pathname,
   allowLocalhost: (process.env.BROWSER_ALLOW_LOCALHOST ?? 'true') !== 'false',
   blockedDomains: (process.env.BROWSER_BLOCKED_DOMAINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   healthIntervalMs: Number(process.env.BROWSER_HEALTH_INTERVAL_MS ?? 5000),

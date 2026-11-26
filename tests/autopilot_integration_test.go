@@ -60,7 +60,9 @@ func startLiveBrowser(t *testing.T) (string, string) {
 		lab := exec.Command("node", "lab/server.ts")
 		lab.Dir, lab.Env = dir, append(os.Environ(), fmt.Sprintf("LAB_PORT=%d", labPort))
 		br := exec.Command("node", "src/server.ts")
-		br.Dir, br.Env = dir, append(os.Environ(), fmt.Sprintf("BROWSER_PORT=%d", brPort), "BROWSER_HEADLESS=true")
+		// Test state (lease, action log, navigation state) lives in a temporary directory, never in the real artifacts.
+		stateDir, _ := os.MkdirTemp("", "apex-test-browser-")
+		br.Dir, br.Env = dir, append(os.Environ(), fmt.Sprintf("BROWSER_PORT=%d", brPort), "BROWSER_HEADLESS=true", "BROWSER_ARTIFACTS="+stateDir, "BROWSER_TEST_HOOKS=1")
 		for _, c := range []*exec.Cmd{lab, br} {
 			if liveErr = c.Start(); liveErr != nil {
 				return

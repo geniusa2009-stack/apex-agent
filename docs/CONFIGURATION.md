@@ -73,7 +73,10 @@ API keys are never logged, never returned by `/providers`, and never stored in m
 | `BROWSER_HEADLESS` | `false` | Headless Chromium. |
 | `BROWSER_CDP_URL` | *(unset)* | Attach to an existing Chrome via CDP instead of launching (acts inside the user's session; cookies are never read). |
 | `BROWSER_UPLOAD_ROOTS` | *(unset: uploads disabled)* | Colon-separated directories files may be uploaded from. |
-| `BROWSER_ARTIFACTS` | `./browser-service/artifacts` | Screenshots and allowed downloads. |
+| `BROWSER_ARTIFACTS` | `./browser-service/artifacts` | Screenshots, allowed downloads and persisted state (`state/`: lease, action log, navigation state). A relative path is resolved against the repository root. |
+| `BROWSER_LEASE_TTL_MS` | `120000` | How long the controller lease lasts without use. Every authorised request renews it. |
+| `BROWSER_ALLOW_SHARED_CDP` | *(unset)* | `1` lets a second browser service attach to the same Chrome. Not recommended: two controllers race on the same tabs. |
+| `APEX_INSTANCE` | `apexd:<pid>` | The owner name APEX uses for the controller lease. |
 | `BROWSER_BLOCKED_DOMAINS` | *(unset)* | Comma-separated domains the browser must not open. |
 | `BROWSER_ALLOW_LOCALHOST` | `true` | `false` forbids navigating to loopback addresses. |
 | `BROWSER_HEALTH_INTERVAL_MS` | `5000` | Browser health-check interval (crash detection). |

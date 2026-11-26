@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -30,15 +32,81 @@ type Client struct {
 	mu     sync.Mutex
 	last   map[string]any
 	lastAt time.Time
+
+	// Controller lease: APEX holds it so no other caller can drive the same browser while APEX runs.
+	Owner       string
+	leaseMu     sync.Mutex
+	lease       string
+	unsupported bool // the service predates leases (or is a test double): act without one
 }
 
-// New creates a client.
+// New creates a client. Its lease owner is "apexd:<pid>" unless APEX_INSTANCE names this instance.
 func New(base string) *Client {
-	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 120 * time.Second}}
+	owner := os.Getenv("APEX_INSTANCE")
+	if owner == "" {
+		owner = fmt.Sprintf("apexd:%d", os.Getpid())
+	}
+	return &Client{base: strings.TrimRight(base, "/"), http: &http.Client{Timeout: 120 * time.Second}, Owner: owner}
 }
 
-// Do POSTs a JSON body to path (e.g. "/v1/act") and returns the decoded JSON object.
+// leaseToken returns the held lease, acquiring it on first use. "" means no lease (unsupported, or held by another
+// controller, in which case the service refuses the action with controller_locked).
+func (c *Client) leaseToken(ctx context.Context) string {
+	c.leaseMu.Lock()
+	defer c.leaseMu.Unlock()
+	if c.unsupported || c.lease != "" {
+		return c.lease
+	}
+	out, err := c.raw(ctx, "/v1/lease", map[string]any{"op": "acquire", "owner": c.Owner}, "")
+	var be *Error
+	if errors.As(err, &be) && (be.Status == 404 || be.Code == "not_found" || be.Code == "unknown") {
+		c.unsupported = true
+		return ""
+	}
+	if err == nil {
+		c.lease, _ = out["token"].(string)
+	}
+	return c.lease
+}
+
+// Lease reports the held lease token ("" when none).
+func (c *Client) Lease() string {
+	c.leaseMu.Lock()
+	defer c.leaseMu.Unlock()
+	return c.lease
+}
+
+// Release gives the lease back (on shutdown) so another controller can take over at once.
+func (c *Client) Release(ctx context.Context) {
+	c.leaseMu.Lock()
+	tok := c.lease
+	c.lease = ""
+	c.leaseMu.Unlock()
+	if tok != "" {
+		_, _ = c.raw(ctx, "/v1/lease", map[string]any{"op": "release", "token": tok}, "")
+	}
+}
+
+// Do POSTs a JSON body to path (e.g. "/v1/act") and returns the decoded JSON object. It presents APEX's controller
+// lease; if the lease expired (APEX was idle) it is re-acquired once, unless another controller has taken the browser.
 func (c *Client) Do(ctx context.Context, path string, body any) (map[string]any, error) {
+	tok := c.leaseToken(ctx)
+	out, err := c.raw(ctx, path, body, tok)
+	var be *Error
+	if tok != "" && errors.As(err, &be) && be.Code == "controller_locked" {
+		c.leaseMu.Lock()
+		if c.lease == tok {
+			c.lease = ""
+		}
+		c.leaseMu.Unlock()
+		if again := c.leaseToken(ctx); again != "" && again != tok {
+			return c.raw(ctx, path, body, again)
+		}
+	}
+	return out, err
+}
+
+func (c *Client) raw(ctx context.Context, path string, body any, lease string) (map[string]any, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -48,6 +116,9 @@ func (c *Client) Do(ctx context.Context, path string, body any) (map[string]any,
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if lease != "" {
+		req.Header.Set("X-Apex-Lease", lease)
+	}
 	return c.do(req)
 }
 

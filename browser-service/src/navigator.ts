@@ -9,9 +9,10 @@
 import type { Frame, Locator, Page } from 'playwright';
 import type { BrowserRuntime, Session } from './runtime.ts';
 import { findText } from './visual.ts';
-import { ApiError, isIrreversible, ms, now } from './util.ts';
+import { ApiError, classify, isIrreversible, ms, now } from './util.ts';
+import { JsonStore } from './control.ts';
 
-export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean };
+export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string };
 type Box = { x: number; y: number; w: number; h: number };
 
 export type ScrollContainer = {
@@ -43,6 +44,19 @@ export type NavState = {
 };
 
 const states = new Map<string, NavState>();
+let navStore: JsonStore<{ states: Record<string, NavState> }> | undefined;
+
+/** Keep navigation state on disk so the dashboard and the last verified transition survive a restart. */
+export function persistNavStates(path: string) {
+  navStore = new JsonStore(path, { states: {} as Record<string, NavState> });
+  for (const [id, st] of Object.entries(navStore.data.states)) if (!states.has(id)) states.set(id, { ...st, phase: 'restored', task_state: 'idle' });
+}
+
+function saveStates() {
+  if (!navStore) return;
+  navStore.data.states = Object.fromEntries(states);
+  navStore.save();
+}
 
 function stateOf(s: Session): NavState {
   let st = states.get(s.id);
@@ -56,6 +70,7 @@ function stateOf(s: Session): NavState {
 
 function update(st: NavState, patch: Partial<NavState>) {
   Object.assign(st, patch, { updated_at: new Date().toISOString() });
+  saveStates();
 }
 
 function push(st: NavState, a: Attempt) {
@@ -173,6 +188,10 @@ type Found = {
 function candidates(frame: Frame, t: TargetSpec): Locator[] {
   const out: Locator[] = [];
   if (t.css) out.push(frame.locator(t.css));
+  if (t.pattern) {
+    const re = new RegExp(t.pattern, 'i');
+    out.push(frame.getByRole('button', { name: re, includeHidden: true }), frame.getByRole('link', { name: re, includeHidden: true }));
+  }
   if (t.role) out.push(frame.getByRole(t.role as Parameters<Frame['getByRole']>[0], t.name ? { name: t.name, exact: !!t.exact, includeHidden: true } : { includeHidden: true }));
   if (t.text) out.push(frame.getByText(t.text, { exact: !!t.exact }));
   if (!t.role && t.name) out.push(frame.getByRole('button', { name: t.name, exact: !!t.exact, includeHidden: true }), frame.getByRole('link', { name: t.name, exact: !!t.exact, includeHidden: true }));
@@ -427,10 +446,14 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
   const methodsTried = new Map<number, Set<ScrollMethod>>();
   let method: ScrollMethod = 'wheel';
   let container: ScrollContainer | undefined;
+  // Search downward first; a region that did not start at its top is searched upward once before it counts as explored.
+  const dirOf = new Map<number, 1 | -1>();
+  const startTop = new Map<number, number>();
   let noProgress = 0;
   let step = 0;
   let lastUrl = page.url();
-  let overlayTries = 0, revealTries = 0, clearTries = 0;
+  let lastNodes = -1;
+  let overlayTries = 0, revealTries = 0, clearTries = 0, contentWaits = 0;
   const st = opts.st;
   const log = (a: Omit<Attempt, 'step' | 'ms'>) => {
     const full = { ...a, step, ms: ms(t0) };
@@ -533,6 +556,19 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
     const ranked = rankContainers(insp, exhausted);
     if (!container || exhausted.has(container.id) || !insp.containers.some((c) => c.id === container!.id)) container = ranked[0];
     else container = insp.containers.find((c) => c.id === container!.id) ?? ranked[0];
+    if (!container && contentWaits < 4 && !attempts.some((a) => a.moved) && (insp.loading || attempts.length === 0 || insp.nodes !== lastNodes || insp.nodes < 150)) {
+      // Nothing can scroll yet: a freshly opened page may still be mounting its content. Wait (bounded) and look again
+      // before concluding the target is absent.
+      contentWaits++;
+      lastNodes = insp.nodes;
+      await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
+      // A near-empty page is an application shell that is still fetching its content: a stable DOM is not "ready".
+      await sleep(insp.nodes < 150 ? 1500 : 300);
+      await settle(page, 2500);
+      exhausted.clear();
+      log({ phase: 'wait', strategy: 'wait_for_content', detail: `no scrollable region yet (${insp.nodes} nodes, loading=${insp.loading}); waiting for the page to mount`, diagnosis: 'page content not mounted yet' });
+      continue;
+    }
     if (!container) {
       // Every container is at its boundary and the DOM has no match: last resort is what is drawn on screen.
       if (opts.visual !== false && (t.text || t.name)) {
@@ -543,7 +579,9 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
       return done('not_found', 'every scrollable region was explored to its boundary; the target is not on this page', null, 'search_scroll');
     }
     const before = await readContainer(page, container.id);
-    const dy = Math.round(container.client * (insp.virtualized.some((v) => v.container === container!.id) ? 0.9 : 0.8));
+    if (!startTop.has(container.id)) startTop.set(container.id, before?.top ?? 0);
+    const dir = dirOf.get(container.id) ?? 1;
+    const dy = dir * Math.round(container.client * (insp.virtualized.some((v) => v.container === container!.id) ? 0.9 : 0.8));
     const detail = await scrollOnce(page, container, method, dy);
     await settle(page);
     const after = await readContainer(page, container.id);
@@ -560,13 +598,24 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
     // Three consecutive attempts without movement: diagnose, then change strategy.
     noProgress = 0;
     const cur = await readContainer(page, container.id);
-    const atBoundary = !!cur && cur.top + cur.client >= cur.height - 2;
+    const curDir = dirOf.get(container.id) ?? 1;
+    const atBoundary = !!cur && (curDir === 1 ? cur.top + cur.client >= cur.height - 2 : cur.top <= 1);
     const tried = methodsTried.get(container.id) ?? new Set<ScrollMethod>();
     tried.add(method);
     methodsTried.set(container.id, tried);
     let diagnosis: string;
-    if (atBoundary) {
-      diagnosis = `${container.label} is at its scroll boundary (top ${cur?.top}, height ${cur?.height}) and no new content appeared`;
+    if (atBoundary && curDir === 1 && (startTop.get(container.id) ?? 0) > 1) {
+      diagnosis = `${container.label} reached its bottom without the target; the part above the starting point (${startTop.get(container.id)}px) is searched next`;
+      dirOf.set(container.id, -1);
+      method = 'wheel';
+      // The region between the start and the bottom is already explored: return to the start in one move.
+      await page.evaluate(({ id, top }) => {
+        if (id === 0) window.scrollTo({ top, behavior: 'instant' as ScrollBehavior });
+        else (document.querySelector(`[data-apex-sc="${id}"]`) as HTMLElement | null)?.scrollTo({ top, behavior: 'instant' as ScrollBehavior });
+      }, { id: container.id, top: startTop.get(container.id) ?? 0 });
+      await settle(page, 800);
+    } else if (atBoundary) {
+      diagnosis = `${container.label} is at its ${curDir === 1 ? 'bottom' : 'top'} boundary (top ${cur?.top}, height ${cur?.height}) and no new content appeared`;
       exhausted.add(container.id);
       method = 'wheel';
     } else if (method === 'wheel') {
@@ -627,7 +676,10 @@ async function armClickProbe(loc: Locator): Promise<string> {
 }
 
 async function probeHit(page: Page, frame: Frame, token: string): Promise<boolean> {
-  return (frame ?? page.mainFrame()).evaluate((tok) => (window as any)[tok] === true, token).catch(() => false);
+  return Promise.race([
+    (frame ?? page.mainFrame()).evaluate((tok) => (window as any)[tok] === true, token).catch(() => false),
+    new Promise<boolean>((r) => setTimeout(() => r(false), 1500)),
+  ]);
 }
 
 async function elementState(loc: Locator): Promise<{ checked: boolean | null; expanded: string | null; selected: string | null; open: boolean | null; value: string | null }> {
@@ -639,7 +691,7 @@ async function elementState(loc: Locator): Promise<{ checked: boolean | null; ex
       const checked = 'checked' in box && (box.type === 'checkbox' || box.type === 'radio') ? box.checked : box.getAttribute('aria-checked') !== null ? box.getAttribute('aria-checked') === 'true' : null;
       const det = el.closest('details');
       return { checked, expanded: h.getAttribute('aria-expanded'), selected: h.getAttribute('aria-selected'), open: det ? det.open : null, value: 'value' in h ? String(h.value) : null };
-    })
+    }, undefined, { timeout: 1500 })
     .catch(() => ({ checked: null, expanded: null, selected: null, open: null, value: null }));
 }
 
@@ -697,6 +749,8 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   const verify = async (): Promise<{ ok: boolean; effect: string; fp: Fingerprint }> => {
     await settle(page, 1500);
     const fp = await fingerprint(page);
+    // After a navigation the clicked element is gone: the new page is the evidence, not the old element.
+    if (fp.url !== fp0.url) return { ok: action === 'click' || action === 'tab' || action === 'expand', effect: `navigated to ${fp.url}`, fp };
     const s1 = await elementState(loc);
     switch (action) {
       case 'check': return { ok: s1.checked === true, effect: `checked=${s1.checked}`, fp };
@@ -731,7 +785,15 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
             return;
           }
         }
-        throw new Error('every point of the element is covered by another element');
+        coveredBy = await loc.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) as HTMLElement | null;
+          if (!hit) return 'nothing (outside the viewport)';
+          const cls = (hit.getAttribute('class') || '').split(/\s+/).slice(0, 2).join('.');
+          const lockish = /lock|disable|inactive|overlay|mask/i.test(cls + ' ' + (hit.getAttribute('aria-label') || '')) || getComputedStyle(hit).cursor === 'not-allowed';
+          return `${hit.tagName.toLowerCase()}${cls ? '.' + cls : ''}${lockish ? ' (looks like a lock/overlay)' : ''}`;
+        }).catch(() => 'another element');
+        throw new Error(`every point of the element is covered by ${coveredBy}`);
       },
     },
     {
@@ -745,6 +807,7 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
     { name: 'keyboard', run: async () => { await loc.focus({ timeout: 2000 }); await page.keyboard.press(isToggle ? 'Space' : 'Enter'); } },
   ];
   const tried: InteractResult['methods_tried'] = [];
+  let coveredBy = '';
   for (const m of methods) {
     if (m.name === 'label' && !isToggle) continue;
     const token = await armClickProbe(loc);
@@ -766,12 +829,19 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
     // (e.g. skip a question), so stop with "unknown" instead of trying another method.
     if (delivered && !isToggle && action === 'click') return res('unknown', 'the click reached the element but the page showed no change', m.name, tried, v.fp);
   }
+  if (coveredBy && !tried.some((x) => x.delivered)) {
+    // Nothing could reach the element: the page itself keeps it covered (typically a locked lesson). Report the block.
+    return res('blocked', `the page keeps the element covered by ${coveredBy}; no click reached it`, 'none', tried, await fingerprint(page));
+  }
   return res('failed', `no interaction method produced the expected effect (${tried.map((x) => `${x.method}: ${x.error ?? x.effect}`).join('; ')})`, tried.at(-1)?.method ?? 'none', tried, await fingerprint(page));
 }
 
 // ---------------- ADVANCE (find the forward control and verify the transition) ----------------
 
 const forwardRe = /^\W*(next|continue|next (question|lesson|exercise|page|chapter|step)|go to next|proceed|start( learning)?|begin|次へ|次の(問題|レッスン|章|ページ)|つぎへ|続ける|進む|التالي|التالى|استمر|متابعة|الدرس التالي|السؤال التالي|ابدأ)\W*$/i;
+
+// The same vocabulary as a single pattern, for the bounded search in advance.
+const forwardPattern = '^\\W*(next|continue|next (question|lesson|exercise|page|chapter|step)|go to next|proceed|次へ|次の(問題|レッスン|章|ページ)|つぎへ|続ける|進む|التالي|التالى|استمر|متابعة|الدرس التالي|السؤال التالي)\\W*$';
 
 // Advancing never starts or submits a test: those controls are left to the user.
 const assessmentRe = /\b(test|exam|quiz|assessment)\b|テスト|試験|اختبار|امتحان/i;
@@ -809,46 +879,58 @@ export async function nav(rt: BrowserRuntime, body: Body) {
     const t0 = now();
     update(st, { task_state: body.task_state ?? 'running', outcome: '', recovery: '' });
     try {
-      const page = s.page;
-      const urlBefore = page.url();
-      let out: Record<string, unknown>;
-      if (body.op === 'reach') {
-        const r = await reach(page, t, { timeout_ms: body.timeout_ms, visual: body.visual, st });
-        const { found, ...rest } = r;
-        out = { ...rest, box: found?.box ?? null, matches: found?.matches ?? 0, obscured_by: found?.obscured_by ?? '', disabled: found?.disabled ?? false };
-        update(st, { outcome: r.outcome, phase: 'verify' });
-      } else if (body.op === 'interact') {
-        const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st });
-        out = r;
-        update(st, { outcome: r.outcome, phase: 'verify' });
-      } else {
-        // advance: discover forward controls (no fixed selector), reach the best one, click, verify the transition.
-        let cands = await discoverForward(page);
-        if (cands.length === 0) {
-          // forward controls are often at the bottom of a lazily rendered or nested region: search for one
-          for (const word of ['Next', 'Continue', '次へ', 'التالي']) {
-            const r = await reach(page, { text: word }, { timeout_ms: 8000, visual: false, st });
-            if (r.outcome === 'reached' || r.outcome === 'no_action_needed') {
-              cands = await discoverForward(page);
-              if (cands.length) break;
-            }
+      const exec = async (): Promise<Record<string, unknown>> => {
+        const page = s.page;
+        const urlBefore = page.url();
+        let out: Record<string, unknown>;
+        if (body.op === 'reach') {
+          const r = await reach(page, t, { timeout_ms: body.timeout_ms, visual: body.visual, st });
+          const { found, ...rest } = r;
+          out = { ...rest, box: found?.box ?? null, matches: found?.matches ?? 0, element: found?.desc ?? '', obscured_by: found?.obscured_by ?? '', disabled: found?.disabled ?? false };
+          update(st, { outcome: r.outcome, phase: 'verify' });
+        } else if (body.op === 'interact') {
+          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st });
+          out = r;
+          update(st, { outcome: r.outcome, phase: 'verify' });
+        } else {
+          // advance: discover forward controls (no fixed selector), reach the best one, click, verify the transition.
+          let cands = await discoverForward(page);
+          if (cands.length === 0) {
+            // Forward controls often sit at the end of a lazily rendered or nested region: one bounded search for any of them.
+            const r = await reach(page, { pattern: forwardPattern }, { timeout_ms: Math.min(body.timeout_ms ?? 20000, 20000), visual: false, st });
+            if (r.outcome === 'reached' || r.outcome === 'no_action_needed') cands = await discoverForward(page);
+          }
+          if (cands.length === 0) {
+            update(st, { outcome: 'not_found', phase: 'verify' });
+            out = { outcome: 'not_found', reason: 'no forward control (next/continue) on this page', candidates: [] };
+          } else {
+            const c = cands[0];
+            const r = await interact(page, { role: c.role, name: c.name, exact: true }, 'click', { approved: body.approved, timeout_ms: body.timeout_ms, st });
+            out = { ...r, candidates: cands };
+            update(st, { outcome: r.outcome, phase: 'verify' });
           }
         }
-        if (cands.length === 0) {
-          update(st, { outcome: 'not_found', phase: 'verify' });
-          out = { outcome: 'not_found', reason: 'no forward control (next/continue) on this page', candidates: [] };
-        } else {
-          const c = cands[0];
-          const r = await interact(page, { role: c.role, name: c.name, exact: true }, 'click', { approved: body.approved, timeout_ms: body.timeout_ms, st });
-          out = { ...r, candidates: cands };
-          update(st, { outcome: r.outcome, phase: 'verify' });
-        }
+        rt.record({ at: new Date().toISOString(), action: `nav.${body.op}`, target: JSON.stringify(t).slice(0, 120), strategy: st.strategy, ok: ['reached', 'completed', 'no_action_needed'].includes(String(out.outcome)),
+          detail: String(out.reason ?? '').slice(0, 300), url_before: urlBefore, url_after: page.url(), navigated: page.url() !== urlBefore, duration_ms: ms(t0) });
+        return out;
+      };
+      let out: Record<string, unknown>;
+      try {
+        out = await exec();
+      } catch (err) {
+        // Crash recovery: a crashed tab or a lost browser connection is recovered (same session, last URL) and the
+        // operation runs once more. An approval request or a real failure is passed through unchanged.
+        const e = classify(err);
+        if (!['page_crashed', 'browser_disconnected'].includes(e.code)) throw err;
+        update(st, { recovery: `recovered from ${e.code}; retrying once`, phase: 'recover' });
+        s.crashed = true;
+        await rt.session(s.id);
+        out = { ...(await exec()), recovered_from: e.code };
       }
-      rt.record({ at: new Date().toISOString(), action: `nav.${body.op}`, target: JSON.stringify(t).slice(0, 120), strategy: st.strategy, ok: ['reached', 'completed', 'no_action_needed'].includes(String(out.outcome)),
-        detail: String(out.reason ?? '').slice(0, 300), url_before: urlBefore, url_after: page.url(), navigated: page.url() !== urlBefore, duration_ms: ms(t0) });
+      rt.metrics.observe(`nav.${body.op}`, ms(t0), ['reached', 'completed', 'no_action_needed'].includes(String(out.outcome)));
       const sc = st.history.at(-1);
       if (sc?.container) update(st, { container: sc.container });
-      const cur = await inspect(page).catch(() => null);
+      const cur = await inspect(s.page).catch(() => null);
       if (cur) {
         const c = cur.containers.find((x) => x.label === st.container) ?? cur.containers[0];
         update(st, { page: cur.url, page_kind: cur.page_kind, scroll: c ? { top: c.top, height: c.height, client: c.client } : st.scroll });

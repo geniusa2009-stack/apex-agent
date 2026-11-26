@@ -56,6 +56,15 @@ OBSERVE → CLASSIFY PAGE → DISCOVER → DETERMINE ACTION → SELECT STRATEGY 
 - **Live state:** `GET /api/v1/browser/navigation` and the dashboard's *Navigation engine* panel show the current page, scroll container, scroll position, strategy, target, failed interactions, recovery, last verified transition and task state.
 - **Tests:** `browser-service/test/navigator.test.ts` (real Chromium) runs on `lab/navlab.ts` pages covering document scrolling, nested containers, boundaries, three failed wheel scrolls, lazy and infinite loading, sticky and fixed bars, overlays, hidden targets, virtualised lists, iframes, hidden checkboxes, custom dropdowns, tabs, disabled controls, and question → completion → chapter transitions.
 
+## Single controller, crash recovery, persistence
+
+- **One service per Chrome.** In CDP mode the service takes a lock file for the debugging endpoint (`~/.apex/locks/cdp-<host>-<port>.lock`). A second service refuses to start (exit 3) while the holder is alive; a lock left by a dead process is taken over. Other processes connected to the same debugging port are listed in `/v1/health` (`control.foreign_cdp_clients`) and logged at start.
+- **One controller per service.** APEX acquires a lease (owner `apexd:<pid>`) on its first browser call and releases it on shutdown. While the lease is held, any other caller's state-changing request gets `423 controller_locked`, so another agent cannot click in the same tabs. Reads and an emergency stop/pause stay open. The lease survives a service restart until it expires, and APEX re-acquires it after idling past the TTL unless someone else took it meanwhile.
+- **Crash recovery.** A navigation operation interrupted by a crashed tab or a lost browser connection recovers the session (same tab, last URL) and runs once more; the result says `recovered_from`.
+- **Deduplication across restarts.** A state-changing request with an `idempotency_key` has its result written to `state/actions.json` before it is returned. Replaying the key, even after a crash or restart, returns the recorded result with `deduplicated: true` and does not act again. APEX sends a key for every tool step.
+- **Persistent navigation state.** `state/nav.json` keeps each session's last page, container, strategy, recovery and last verified transition for the dashboard after a restart.
+- Tests: `browser-service/test/control.test.ts`, `tests/navigation_test.go`.
+
 ## Safety
 
 - It never fills password, OTP, token or card fields, and never reads password values. Sign-in is left to you.

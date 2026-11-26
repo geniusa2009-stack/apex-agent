@@ -76,6 +76,27 @@ const b=document.createElement('button');b.textContent='Record '+i;b.onclick=()=
     page(`Question ${q}`, `<div id="panel" aria-label="Question panel" style="height:100vh;overflow-y:auto"><main><h1>Question ${q} of 3</h1>${filler(25, 'Step')}
 <a href="${q < 3 ? `/navlab/lesson/q${q + 1}` : '/navlab/lesson/done'}" onclick="hit('next-${q}')">Next</a></main></div>`, 'html,body{height:100%;overflow:hidden}')])),
   '/navlab/lesson/done': () => page('Lesson complete', `<main><h1>Lesson complete!</h1><p>Congratulations, you finished this lesson.</p>${filler(12)}<a href="/navlab/chapter/2" onclick="hit('next-chapter')">Continue</a></main>`),
+  // virtualised list that opens scrolled to the middle: the target is ABOVE the start and not in the DOM
+  '/navlab/virtual-mid': () =>
+    page('Virtual mid', `<h1 style="margin:0;height:50px">Records</h1><div id="vl" role="list" aria-rowcount="1000" style="height:400px;overflow-y:auto;position:relative"><div style="height:30000px"></div></div><p id="status"></p>
+<script>const vl=document.getElementById('vl');function render(){const first=Math.floor(vl.scrollTop/30),last=Math.min(999,first+16);vl.querySelectorAll('.row').forEach(r=>r.remove());
+for(let i=first;i<=last;i++){const d=document.createElement('div');d.className='row';d.setAttribute('role','listitem');d.style.cssText='position:absolute;height:30px;top:'+(i*30)+'px';const b=document.createElement('button');b.textContent='Entry '+i;b.onclick=()=>hit('entry-'+i);d.appendChild(b);vl.appendChild(d);}}
+vl.scrollTop=600*30;render();vl.addEventListener('scroll',render);</script>`),
+
+  // a locked lesson card: visible, but the page keeps it covered by a lock layer
+  '/navlab/locked': () =>
+    page('Locked', `<main><h1>Chapter 5</h1><div style="position:relative;display:inline-block"><a href="/navlab/chapter/2" onclick="hit('locked-link')">Practice lesson</a>
+<div class="lock-overlay" style="position:absolute;inset:0;background:rgba(200,200,200,.6);cursor:not-allowed"></div></div><p id="status"></p></main>`),
+
+  // Next is mounted only when the end of a nested panel is reached
+  '/navlab/lazy-next': () =>
+    page('Lazy next', `<div id="panel" aria-label="Lesson" style="height:100vh;overflow-y:auto"><main id="m"><h1>Lesson</h1>${filler(30, 'Text')}</main><div id="end" style="height:10px"></div></div>
+<script>new IntersectionObserver(e=>{if(e[0].isIntersecting&&!document.getElementById('nx')){const a=document.createElement('a');a.id='nx';a.href='/navlab/chapter/2';a.textContent='Next lesson';a.onclick=()=>hit('lazy-next');document.getElementById('m').appendChild(a);}},{root:document.getElementById('panel')}).observe(document.getElementById('end'));</script>`, 'html,body{height:100%;overflow:hidden}'),
+
+  // an application shell that renders its lesson 2.5 s after load (as the live platform does on a direct load)
+  '/navlab/late-shell': () =>
+    page('Shell', `<div id="app"></div><script>setTimeout(()=>{document.getElementById('app').innerHTML='<main><h1>Lesson</h1>'+Array.from({length:40},(_,i)=>'<p style="height:60px">Part '+(i+1)+'</p>').join('')+'<button onclick="hit(\\'late\\')">Try writing the code</button><p id="status"></p></main>';},2500);</script>`),
+
   // a chapter end whose only way on is a graded test: advance must not take it
   '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
   '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),

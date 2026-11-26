@@ -227,6 +227,12 @@ func (a *App) HTTPServer() *http.Server {
 // Close shuts everything down.
 func (a *App) Close() {
 	a.Agent.Shutdown(10 * time.Second)
+	if a.Browser != nil {
+		// Hand the browser back at once instead of letting the controller lease run out.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		a.Browser.Release(ctx)
+		cancel()
+	}
 	a.Store.Close()
 }
 

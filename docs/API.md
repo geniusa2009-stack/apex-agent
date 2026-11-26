@@ -115,6 +115,7 @@ Used by `apexd`. Requests carrying a browser `Origin` header are rejected.
 | `POST /v1/extract` | `{within?: heading, contains?: text}`: visible text of a section, or around a term |
 | `POST /v1/visual` | `{op: ocr}`: on-device OCR boxes of the current viewport (macOS) |
 | `POST /v1/tabs`, `POST /v1/history` | Tab list/switch/close; back/forward |
+| `GET /v1/lease`, `POST /v1/lease` | Controller lease. `{op: acquire, owner, ttl_ms?}` → `{token, owner, expires_at}`; `{op: release, token}`; `{op: status}`. While a lease is held, state-changing requests need header `x-apex-lease: <token>`; others get `423 controller_locked`. Reads (`observe`, `nav` inspect/state, `editor` detect/read, health, metrics) and an emergency `stop`/`pause` stay open. `GET /v1/health` includes `control` (lease, process lock, foreign CDP clients, persisted actions). |
 | `POST /v1/nav` | Adaptive navigation engine. `{op: inspect\|reach\|interact\|advance\|state, target?: {text,role,name,css,exact}, action?: click\|check\|uncheck\|select\|expand\|tab, value?, timeout_ms?, visual?, approved?}` → `outcome` (`reached`, `no_action_needed`, `completed`, `failed`, `blocked`, `not_found`, `ambiguous`, `unknown`), `attempts`, `diagnoses`, `transition`, `state` |
 | `GET /v1/health`, `GET /v1/metrics` | — |
 
