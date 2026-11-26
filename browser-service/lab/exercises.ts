@@ -137,7 +137,8 @@ require(['vs/editor/editor.main'], function () {
     <section aria-label="Console" id="console"></section>
     <form id="q"><label for="opt-a"><input id="opt-a" type="radio" name="opt" value="a">1 print(1)</label>
       <label for="opt-b"><input id="opt-b" type="radio" name="opt" value="b">2 print("x")</label>
-      <button id="odd" type="button" disabled>التالي</button></form>
+      <button id="odd" type="button" disabled>التالي</button>
+      <p id="choice" role="status"></p></form>
     <button id="done" type="button" hidden>فهمت</button>
   </div>
 </section>
@@ -153,6 +154,9 @@ require(['vs/editor/editor.main'], function () {
   document.querySelectorAll('main section').forEach((s, i) => { if (i) io.observe(s); });
   document.getElementById('run').onclick = () => { document.getElementById('console').textContent = 'ran lazily'; };
   document.getElementById('odd').onclick = () => { document.body.dataset.odd = 'clicked'; };
+  document.querySelectorAll('#q input[type=radio]').forEach((r) => r.addEventListener('change', () => {
+    document.getElementById('choice').textContent = 'selected: ' + r.value;
+  }));
 </script></main>`),
 
   '/course/ace-locked': () =>

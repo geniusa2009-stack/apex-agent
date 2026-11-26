@@ -88,7 +88,7 @@ statement is never answered with a flat print.
 ## Checks
 
 - `go test ./...` — green.
-- `cd browser-service && node --test test/browser.test.ts` — 36 tests green.
+- `cd browser-service && node --test test/browser.test.ts` — 37 tests green.
 - `npx tsc --noEmit` in `browser-service` and `dashboard`, `npm run build` in `dashboard` — green.
 - Requires `node@22` on PATH for the sandbox and browser tooling.
 

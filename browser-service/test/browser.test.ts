@@ -290,6 +290,16 @@ describe('code editors', () => {
     assert.doesNotMatch(String((obs.page as any)?.text ?? ''), /clicked/);
   });
 
+  test('a multiple-choice option is selected through its visible label', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/lazy-lesson', force: true });
+    await ok('/v1/prepare', {});
+    const choice = await ok('/v1/act', { action: 'click', target: { name: '2 print("x")', role: 'radio' } });
+    assert.equal(choice.verified, true, JSON.stringify(choice));
+    // The page itself reports which option it now holds, so the assertion rests on the platform's state, not the click.
+    const obs = await ok('/v1/observe', { mode: 'full' });
+    assert.match(obs.page?.text ?? '', /selected: b/, JSON.stringify(choice.strategy));
+  });
+
   test('link discovery reads the page\'s own forward links for navigation', async () => {
     await ok('/v1/navigate', { url: lab + '/course/lazy-lesson', force: true });
     const links = await ok('/v1/links', { pattern: 'التالي', include_buttons: true });
