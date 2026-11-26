@@ -531,6 +531,21 @@ func ExpectedPrintedTexts(ex PageExercise) []string {
 	return out
 }
 
+// ExpectedOutputs lists every output the exercise itself shows: the outputs of its input-free examples (including what
+// its own example panel revealed) and the texts its statement asks the program to print.
+func ExpectedOutputs(ex PageExercise) []string {
+	var out []string
+	for _, e := range ex.Examples {
+		if strings.TrimSpace(e.Input) == "" {
+			if o := strings.TrimSpace(e.Output); o != "" {
+				out = append(out, o)
+			}
+		}
+	}
+	out = append(out, ExpectedPrintedTexts(ex)...)
+	return dedupe(out)
+}
+
 // MatchExpectedOutput compares the platform's echoed program output with the exercise's visible expected output.
 // It is only used for exercises the platform reports by echoing stdout (no pass/fail verdict), and only against
 // outputs shown on the page next to the exercise: no hidden test or answer key is involved.

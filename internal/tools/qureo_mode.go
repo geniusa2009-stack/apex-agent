@@ -340,7 +340,8 @@ func registerQureoMode(r *Registry, d Deps) {
 				return nil, err
 			}
 			// The panel may already be open: read it first and never toggle a panel that is already showing its result.
-			if open := qureo.ExamplesFromText(fmt.Sprint(page["text"])); len(open) > 0 {
+			// The panel's own container is preferred: the section text also carries the hint list that follows it.
+			if open := qureo.ExamplesFromText(sectionExampleText(page)); len(open) > 0 {
 				expected := make([]any, 0, len(open))
 				for _, e := range open {
 					if strings.TrimSpace(e.Output) != "" {
@@ -386,7 +387,7 @@ func registerQureoMode(r *Registry, d Deps) {
 					continue
 				}
 				text = fmt.Sprint(re["text"])
-				examples = qureo.ExamplesFromText(text)
+				examples = qureo.ExamplesFromText(sectionExampleText(re))
 				if len(examples) > 0 {
 					break
 				}
@@ -1022,8 +1023,17 @@ func readSection(ctx context.Context, br *browser.Client, session string, index 
 	edState, _ := sec["editor"].(map[string]any)
 	ed := map[string]any{"type": fmt.Sprint(edState["type"]), "index": float64(index), "name": "", "locked": edState["locked"] == true}
 	page := map[string]any{"url": sec["url"], "title": sec["title"], "text": sec["text"], "controls": sec["controls"],
-		"editors": []any{ed}, "sectioned": true, "blanks": sec["blanks"]}
+		"editors": []any{ed}, "sectioned": true, "blanks": sec["blanks"], "example_text": sec["example_text"]}
 	return page, ed, nil
+}
+
+// sectionExampleText is the exercise's own example panel when the page shows one, falling back to the whole section
+// text on a page whose section read does not separate it.
+func sectionExampleText(page map[string]any) string {
+	if t := strings.TrimSpace(fmt.Sprint(page["example_text"])); t != "" && t != "<nil>" {
+		return t
+	}
+	return fmt.Sprint(page["text"])
 }
 
 // editorIndex is the editor a fill targeted, or -1 when the result does not say.

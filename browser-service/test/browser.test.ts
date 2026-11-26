@@ -263,6 +263,16 @@ describe('code editors', () => {
     assert.equal(missing.status, 404);
   });
 
+  test('a section read separates the example panel from the hints that follow it', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/example-panel', force: true });
+    const sec = await ok('/v1/section', { editor_index: 0 });
+    assert.match(sec.example_text, /مثال: النتيجة/);
+    assert.match(sec.example_text, /10/);
+    assert.doesNotMatch(sec.example_text, /تلميح|variable = value/, 'the hint list is not part of the expected result');
+    // The whole section still carries everything the page shows.
+    assert.match(sec.text, /تلميح/);
+  });
+
   test('an Ace editor is detected, reports its lock, and accepts code after the page reset', async () => {
     await ok('/v1/navigate', { url: lab + '/course/ace-locked', force: true });
     const obs = await ok('/v1/observe', { mode: 'full' });

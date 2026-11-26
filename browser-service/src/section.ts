@@ -80,7 +80,21 @@ export async function section(rt: BrowserRuntime, body: { session?: string; edit
       const value = ed && typeof ed.getValue === 'function' ? String(ed.getValue()) : String((editor as HTMLTextAreaElement).value ?? '');
       const locked = !!(ed && typeof ed.getReadOnly === 'function' && ed.getReadOnly());
       const source = ed && typeof ed.getValue === 'function' ? 'ace#getValue' : 'value';
-      return { found: true, text, controls, value, locked, source, type, blanks };
+      // The exercise's own "example: result" panel, read from its container: the panel header plus the value it shows.
+      // Reading that element keeps the panel's value apart from whatever follows it on the page (the hint list), so
+      // the expected result is not padded with unrelated text.
+      const examplePanel = (): string => {
+        const btn = Array.from((root as Element).querySelectorAll('button,[role=button]'))
+          .find((el) => /النتيجة|النتيجه|الناتج|example\s*[:：]\s*(?:output|result)|sample\s+(?:output|result)/i.test(norm(el.textContent || '')));
+        if (!btn) return '';
+        const label = norm(btn.textContent || '');
+        for (let n: Element | null = btn, i = 0; n && i < 5; i++, n = n.parentElement) {
+          const t = norm((n as HTMLElement).innerText || '');
+          if (t.length > label.length + 2) return t.slice(0, 2000);
+        }
+        return '';
+      };
+      return { found: true, text, controls, value, locked, source, type, blanks, example_text: examplePanel() };
     }, { idx: index, max });
     if (!scoped.found) throw new ApiError(404, 'no_editor', `no visible editor at index ${index}`);
     return {
@@ -88,6 +102,7 @@ export async function section(rt: BrowserRuntime, body: { session?: string; edit
       controls: scoped.controls ?? [],
       blanks: scoped.blanks ?? [],
       editor: { index, type: scoped.type ?? 'textarea', text: scoped.value ?? '', locked: !!scoped.locked, value_source: scoped.source ?? '' },
+      example_text: scoped.example_text ?? '',
       found: true, duration_ms: ms(t0),
     };
   };

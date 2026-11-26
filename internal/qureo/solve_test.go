@@ -312,3 +312,21 @@ func TestMatchExpectedOutputUsesTheTextTheStatementAsksToPrint(t *testing.T) {
 		t.Fatal("a partial line must not verify")
 	}
 }
+
+// The platform's variable exercises build a value over several steps; the program has to do that arithmetic.
+func TestDeterministicUpdatesAVariableAcrossSteps(t *testing.T) {
+	cases := []struct{ stmt, want string }{
+		{"جرّب كتابة الكود!\n(1) أسند 2 إلى apples\n(2) أسند إلى apples قيمة apples مضافا إليها 8\n(3) اطبع قيمة apples في وحدة التحكم",
+			"apples = 2\napples += 8\nprint(apples)"},
+		{"أسند 2 إلى apples\nأضف 3 إلى apples\nاطبع قيمة apples في وحدة التحكم",
+			"apples = 2\napples += 3\nprint(apples)"},
+		{"أسند 5 إلى count\nاطبع قيمة count في وحدة التحكم",
+			"count = 5\nprint(count)"},
+	}
+	for _, c := range cases {
+		got, ok := Deterministic(PageExercise{IsExercise: true, Language: "python", Statement: c.stmt, ExerciseType: "code"})
+		if !ok || got.Code != c.want {
+			t.Fatalf("statement %q gave %q (solved=%v), want %q", c.stmt, got.Code, ok, c.want)
+		}
+	}
+}

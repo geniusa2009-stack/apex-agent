@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -83,7 +84,12 @@ func newMultiPlatform(t *testing.T) *multiPlatform {
 				controls = []any{map[string]any{"role": "radio", "name": "أوافق"}, map[string]any{"role": "radio", "name": "لا أوافق"},
 					map[string]any{"role": "radio", "name": "محايد"}, map[string]any{"role": "button", "name": "تشغيل الكود"}}
 			}
-			write(map[string]any{"found": true, "url": p.url(), "title": "Lesson", "text": sectionText + "\n" + strings.Join(s.echo, "\n"),
+			exampleText := ""
+			if s.opened && s.exampleHidden != "" {
+				exampleText = "مثال: النتيجة\n\n" + s.exampleHidden
+			}
+			write(map[string]any{"found": true, "url": p.url(), "title": "Lesson",
+				"text": sectionText + "\nوحدة النتائج\n" + strings.Join(s.echo, "\n"), "example_text": exampleText,
 				"controls": controls,
 				"editor":   map[string]any{"index": idx, "type": "monaco", "text": s.code, "locked": false, "value_source": "monaco.editor#getValue"}})
 		case "/v1/editor":
@@ -137,11 +143,37 @@ func newMultiPlatform(t *testing.T) *multiPlatform {
 	return p
 }
 
-var printLiteral = regexp.MustCompile(`print\(["']([^"']*)["']\)`)
+var (
+	printLiteral  = regexp.MustCompile(`print\(["']([^"']*)["']\)`)
+	assignLiteral = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*=\s*(-?\d+)\s*$`)
+	assignPlus    = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*\+=\s*(-?\d+)\s*$`)
+	printVariable = regexp.MustCompile(`^\s*print\(\s*([A-Za-z_]\w*)\s*\)\s*$`)
+)
 
+// printedBy echoes what the entered program prints: a quoted text, or a variable the program itself assigned.
 func printedBy(code string) string {
 	if m := printLiteral.FindStringSubmatch(code); m != nil {
 		return m[1]
+	}
+	vars := map[string]int{}
+	for _, line := range strings.Split(code, "\n") {
+		if m := assignLiteral.FindStringSubmatch(line); m != nil {
+			n, _ := strconv.Atoi(m[2])
+			vars[m[1]] = n
+			continue
+		}
+		if m := assignPlus.FindStringSubmatch(line); m != nil {
+			n, _ := strconv.Atoi(m[2])
+			if _, ok := vars[m[1]]; ok {
+				vars[m[1]] += n
+			}
+			continue
+		}
+		if m := printVariable.FindStringSubmatch(line); m != nil {
+			if v, ok := vars[m[1]]; ok {
+				return strconv.Itoa(v)
+			}
+		}
 	}
 	return "unexpected"
 }
@@ -405,6 +437,82 @@ func TestQureoSessionClosesAnExerciseWhoseSolverRepeatsItself(t *testing.T) {
 			}
 			if strings.Count(fmt.Sprint(p.sections[0][0].code), "zzz") > 1 {
 				t.Fatalf("the identical candidate was entered again: %q", p.sections[0][0].code)
+			}
+			return
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	t.Fatalf("session did not finish: %+v", e.app.Agent.QureoSessionView())
+}
+
+// The live "apples" exercise asks for a computed value, so its wording promises no output; the only visible expected
+// result is the one its own "مثال: النتيجة" panel shows. A console that already shows it means the exercise was
+// finished before this session touched it, so the session must record that instead of re-running the work.
+func TestQureoSessionRecognizesAnExerciseItsPanelAlreadyCompletes(t *testing.T) {
+	t.Setenv("QUREO_ENGINE_URL", "")
+	t.Setenv("QUREO_ENGINE_TOKEN", "")
+	p := newMultiPlatform(t)
+	p.sections = [][]section{{
+		{statement: "جرّب كتابة الكود!\n(1) أسند 2 إلى apples\n(2) أسند إلى apples قيمة apples مضافا إليها 8\n(3) اطبع قيمة apples في وحدة التحكم",
+			exampleHidden: "10", opened: true, echo: []string{"10"}},
+	}}
+	e := newEnv(t, envOpts{browserURL: p.srv.URL, providers: []providers.Provider{solveReply("print(1)")}})
+	if _, err := e.app.Agent.StartQureoSession(qureo.Limits{MaxAttemptsPerExercise: 2, MaxDurationSec: 60, CyclePauseMS: 50}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := e.app.Agent.QureoSessionView()
+		if cur == nil {
+			t.Fatal("session disappeared")
+		}
+		if cur.State != qureo.SessionRunning {
+			if len(cur.Completed) != 1 || cur.Completed[0].Status != "ALREADY_COMPLETED" {
+				t.Fatalf("the finished exercise was not recognized: %+v", cur)
+			}
+			if !strings.Contains(cur.Completed[0].Reason, "already shows 10") {
+				t.Fatalf("the record does not name the visible result: %+v", cur.Completed[0])
+			}
+			if cur.Attempted != 0 || p.clicks != 0 {
+				t.Fatalf("the session re-ran work the platform had already accepted: attempted=%d clicks=%d", cur.Attempted, p.clicks)
+			}
+			return
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	t.Fatalf("session did not finish: %+v", e.app.Agent.QureoSessionView())
+}
+
+// The same shape, but the exercise is untouched: the session must solve the computed value and verify the echoed
+// output against the value the exercise's own panel reveals.
+func TestQureoSessionSolvesAComputedValueAgainstTheRevealedPanel(t *testing.T) {
+	t.Setenv("QUREO_ENGINE_URL", "")
+	t.Setenv("QUREO_ENGINE_TOKEN", "")
+	p := newMultiPlatform(t)
+	p.sections = [][]section{{
+		{statement: "جرّب كتابة الكود!\n(1) أسند 2 إلى apples\n(2) أسند إلى apples قيمة apples مضافا إليها 8\n(3) اطبع قيمة apples في وحدة التحكم",
+			exampleHidden: "10"},
+	}}
+	e := newEnv(t, envOpts{browserURL: p.srv.URL, providers: []providers.Provider{solveReply("print(1)")}})
+	if _, err := e.app.Agent.StartQureoSession(qureo.Limits{MaxAttemptsPerExercise: 2, MaxDurationSec: 60, CyclePauseMS: 50}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := e.app.Agent.QureoSessionView()
+		if cur == nil {
+			t.Fatal("session disappeared")
+		}
+		if cur.State != qureo.SessionRunning {
+			if cur.Solved != 1 {
+				t.Fatalf("the computed value was not solved against the revealed result: %+v", cur)
+			}
+			got := cur.Completed[0]
+			if got.VerifiedBy != "platform_output_matches_expected" || !strings.Contains(got.Code, "apples") {
+				t.Fatalf("the outcome does not rest on the revealed result: %+v", got)
+			}
+			if !p.sections[0][0].opened {
+				t.Fatal("the example panel was never opened on the page")
 			}
 			return
 		}

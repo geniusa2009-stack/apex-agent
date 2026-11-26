@@ -1,6 +1,6 @@
 # APEX — QUREO autonomous worker: status
 
-Updated: 2026-11-26
+Updated: 2026-11-26 (milestone 2)
 
 ## What runs today
 
@@ -35,10 +35,12 @@ Section policy, applied before anything is typed (`qureo.ClassifySection`):
 | self-confidence survey | skip and move on |
 | locked / not an exercise | skip and report |
 
-Expected results: the statement's own quoted text, its example block, or the exercise's "مثال: النتيجة" panel, which
-`qureo.reveal_example` opens through the real control and reads (never toggling an already-open panel). Without a
-visible expected result the exercise is recorded inconclusive — "the platform showed no pass or fail and the page
-shows no expected result to compare the output with" — and the session continues.
+Expected results come from one place: `qureo.ExpectedOutputs`, the union of the texts the statement asks the program
+to print and the outputs of the exercise's own input-free examples. The panel is read from its own container
+(`example_text` on a section read), so the value it shows arrives alone instead of being glued to the numbered hint
+list that follows it. `qureo.reveal_example` opens the panel through the real control and never toggles one that is
+already showing. Without a visible expected result the exercise is recorded inconclusive — "the platform showed no
+pass or fail and the page shows no expected result to compare the output with" — and the session continues.
 
 ## Evidence: what is live, what is fixture
 
@@ -47,8 +49,11 @@ Live, on the signed-in QUREO page (`chapter/511004/lecture/511004010`):
 - Solved end to end with platform evidence: a comment-plus-print exercise (`platform_output_matches_expected`) and a
   text-with-arithmetic print exercise (`print("Cookies and juice cost " + str(120+80) + " codycoins")`), in one
   session, with no further command.
-- Detected already-finished exercises from the platform's own result area and skipped them without re-running.
-- Opened the "مثال: النتيجة" panel automatically and read the value it showed.
+- One session handled all three exercises of the page back to back and recorded each from the platform's own result
+  area, with no re-run and no second command: "the platform already shows Good evening…", "…Cookies and juice cost
+  200 codycoins…", "…10…", then stopped with "every exercise on this page is finished or out of attempts, and no next
+  lesson is reachable". Final live counters: 3 recorded, 0 attempted, 0 failed.
+- Opened the "مثال: النتيجة" panel automatically and read the value it showed (`مثال: النتيجة / 10`).
 - Recorded an inconclusive exercise with its exact reason and kept going.
 
 Fixture (integration tests, clearly not live platform results): every category runs through the real session
@@ -60,7 +65,7 @@ inconclusive-then-continue, and a repeating solver being closed rather than resu
 | Category | Deterministic solver | Session path | Live evidence |
 | --- | --- | --- | --- |
 | print and comments | `comment-then-print`, `print-literal` | yes | yes |
-| variables | `variable-assignment` (Arabic `أسند X إلى name`) | yes | fixture |
+| variables | `variable-assignment` (Arabic `أسند X إلى name`), including a later `أسند إلى X قيمة X مضافا إليها N` / `أضف N إلى X` update | yes | observed live (solved program produced the panel's `10`); update step proven by fixture |
 | arithmetic | `print-arithmetic`, `print-text-arithmetic` | yes | yes |
 | conditions | `condition-threshold-ar` (Arabic comparisons translated to Python operators) | yes | fixture |
 | loops | `loop-range`, `loop-sum` (Arabic `من A إلى B`) | yes | fixture |
@@ -77,15 +82,38 @@ statement is never answered with a flat print.
 ## Checks
 
 - `go test ./...` — green.
-- `cd browser-service && node --test test/browser.test.ts` — 32 tests green.
+- `cd browser-service && node --test test/browser.test.ts` — 33 tests green.
 - `npx tsc --noEmit` in `browser-service` and `dashboard`, `npm run build` in `dashboard` — green.
 - Requires `node@22` on PATH for the sandbox and browser tooling.
+
+## Milestone 2: what the live run exposed and what changed
+
+The continuous session's first real multi-exercise run found two defects that fixtures had not:
+
+1. A computed-value exercise has no expected text in its wording — only its "مثال: النتيجة" panel shows one. The
+   already-finished check looked only at statement literals, so a console already showing the expected value was
+   invisible and the session re-solved work the platform had accepted. Fixed by making `ExpectedOutputs` the single
+   source of expected results and using it for the already-finished check.
+2. The panel's value was being scraped from the whole section, which glued the numbered hint list onto it
+   (`10 / 1 / لإسناد قيمة إلى متغير… / يوجد تلميح 2`), so it could never equal the console's `10`. Fixed in the
+   browser service: a section read now reports `example_text` from the panel's own container, and the reveal step
+   prefers it. Confirmed on the live page: `مثال: النتيجة / 10`.
+3. The variable solver ignored a later step that changes the value ("…قيمة apples مضافا إليها 8" produced
+   `apples = 2` only). It now emits the update, so the program computes `10` itself instead of printing a value it
+   never computed.
+
+Tests: `TestConsoleShowsExpectedUsesRevealedExampleOutput`, `TestDeterministicUpdatesAVariableAcrossSteps`,
+`TestQureoSessionRecognizesAnExerciseItsPanelAlreadyCompletes`,
+`TestQureoSessionSolvesAComputedValueAgainstTheRevealedPanel`, and a browser-service test that the panel's own text
+excludes the hint list.
 
 ## Known limits and next tasks
 
 1. Exercises whose result the platform persists (it keeps showing an old value after a reset) are recorded as already
    completed; a fresh live solve cannot be produced there without erasing the platform's own evidence.
 2. Chapters beyond the current one are locked on this account, so live coverage is limited to reachable content;
-   the remaining categories are proven against the scripted platform until more lessons unlock.
+   the remaining categories are proven against the scripted platform until more lessons unlock. On the one reachable
+   page all three exercises are now finished, so its live evidence is the session recognizing them rather than
+   solving them fresh.
 3. Multiple-choice and read-only/expected-error paths still need a live example on this account.
 4. The model ladder's local fallback (Ollama) is slow; sessions can sit a minute per model-derived candidate.

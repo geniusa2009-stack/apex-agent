@@ -136,6 +136,8 @@ var (
 	listValsRe   = regexp.MustCompile(`\[([-\d\s,.]+)\]`)
 	commentRe    = regexp.MustCompile(`(?i)\bcomment\b|تعليق`)
 	arNumRe      = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
+	// arAddToVarRe reads a later step that changes a variable: "أسند إلى X قيمة X مضافا إليها 8" or "أضف 8 إلى X".
+	arAddToVarRe = regexp.MustCompile(`(?i)(?:أسند|اسند)\s+إلى\s+([A-Za-z_]\w*)\s+قيمة\s+([A-Za-z_]\w*)\s+مضاف(?:ا|ة)?\s+إليها\s+(-?\d+(?:\.\d+)?)|أضف\s+(-?\d+(?:\.\d+)?)\s+إلى\s+(?:المتغير\s+)?([A-Za-z_]\w*)`)
 	printWordRe  = regexp.MustCompile(`(?i)\bprint|اطبع|طباعة|يطبع|تطبع|نطبع`)
 )
 
@@ -310,6 +312,22 @@ func ruleVariable(ex PageExercise, stmt string) (Candidate, bool) {
 		val = pyQuote(strings.Trim(val, "\"'“”"))
 	}
 	src := fmt.Sprintf("%s = %s", name, val)
+	// A later step may change the variable by a visible amount: the program has to do that arithmetic, not print a
+	// value it never computed.
+	if m := arAddToVarRe.FindStringSubmatch(stmt); m != nil {
+		target, step, added := m[1], m[3], m[4]
+		if target == "" {
+			target, step = m[5], m[4]
+		}
+		if target != "" && target != name {
+			return Candidate{}, false
+		}
+		if step != "" {
+			src += fmt.Sprintf("\n%s += %s", name, step)
+		} else if added != "" {
+			src += fmt.Sprintf("\n%s += %s", name, added)
+		}
+	}
 	if printWordRe.MatchString(stmt) {
 		src += fmt.Sprintf("\nprint(%s)", name)
 	}

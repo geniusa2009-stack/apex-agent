@@ -387,7 +387,7 @@ func (a *Agent) qureoSolveOne(ctx context.Context, s *qureo.Session, url string,
 	untouched := s.Retries[key] == 0
 	l.mu.Unlock()
 	if untouched {
-		if shown := qureo.ConsoleShowsExpected(fmt.Sprint(read["section_text"]), qureo.ExpectedPrintedTexts(decodeExercise(ex))); shown != "" {
+		if shown := qureo.ConsoleShowsExpected(fmt.Sprint(read["section_text"]), qureo.ExpectedOutputs(decodeExercise(ex))); shown != "" {
 			a.qureoMarkAlreadyDone(s, url, idx, ex, shown)
 			return sessionResult{}
 		}
@@ -663,7 +663,7 @@ func (a *Agent) qureoRunShownProgram(ctx context.Context, s *qureo.Session, url 
 		return sessionResult{}
 	}
 	// A read-only example run is complete when the result area shows the exercise's expected output.
-	if expected := qureo.ConsoleShowsExpected(shown, qureo.ExpectedPrintedTexts(decodeExercise(ex))); expected != "" {
+	if expected := qureo.ConsoleShowsExpected(shown, qureo.ExpectedOutputs(decodeExercise(ex))); expected != "" {
 		l := a.qureoLoop
 		l.mu.Lock()
 		s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]), Statement: shortStatement(ex),

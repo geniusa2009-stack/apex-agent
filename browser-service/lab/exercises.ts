@@ -105,6 +105,22 @@ require(['vs/editor/editor.main'], function () {
 <section aria-label="Console" id="console"></section>
 <script>document.querySelectorAll('.run').forEach((b) => b.onclick = () => { document.getElementById('console').textContent = 'ran ' + b.closest('section').id; });</script></main>`),
 
+  // QUREO's exercise shows its expected result in its own "مثال: النتيجة" panel, followed by a numbered hint list.
+  // The panel's value must be readable on its own: the hints that follow it are not part of the expected result.
+  '/course/example-panel': () =>
+    shell('Exercise 3: computed value', `<main><h1>Exercise 3: computed value (Python)</h1>
+<section id="ex">
+  <h2>جرّب كتابة الكود!</h2>
+  <p>(1) أسند 2 إلى apples</p>
+  <p>(2) أسند إلى apples قيمة apples مضافا إليها 8</p>
+  <p>(3) اطبع قيمة apples في وحدة التحكم</p>
+  <div id="panel"><ul><li><button type="button">مثال: النتيجة</button></li></ul><div id="panel-body">10</div></div>
+  <ul><li>1</li><li>لإسناد قيمة إلى متغير، اكتب variable = value.</li><li>2</li><li>يوجد تلميح 2</li></ul>
+  <textarea aria-label="Code editor"></textarea>
+  <p><button class="run" type="button">تشغيل الكود</button></p>
+</section>
+<section aria-label="Console" id="console"><p>10</p></section></main>`),
+
   '/course/ace-locked': () =>
     shell('Exercise 3: Ace editor', `<main><h1>Exercise 3: Ace editor (Python)</h1>
 <section aria-label="Problem"><p>أسند 2 إلى apples ثم اطبعها</p></section>
