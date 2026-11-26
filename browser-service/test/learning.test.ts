@@ -235,6 +235,10 @@ describe('verified skill execution (course lab)', () => {
     const r = (await learn(api, { op: 'run', skill: 'next-chapter' })).json;
     assert.equal(r.verdict, 'blocked', JSON.stringify(r));
     assert.equal(r.results[0].policy, 'assessment');
+    const { policyViolation } = await import('../src/semantic.ts');
+    const el = { tag: 'a', role: 'link', name: 'الانتقال إلى المراجعة', text: 'الانتقال إلى المراجعة', href: 'https://x.test/chapter/1/review', region: 'main', context: [], in_menu: false };
+    assert.equal(policyViolation(el, 'autonomous')?.kind, 'assessment', 'chapter reviews are outside autonomous execution');
+    assert.equal(policyViolation(el, 'operator'), null);
     assert.deepEqual(await clicks(), []);
     assert.equal((await skillState('next-chapter')).status, 'active');
   });

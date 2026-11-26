@@ -82,7 +82,8 @@ export const brief = (p?: PageState) => (p ? { url: p.url, title: p.title.slice(
 const SIGNOUT = /\b(log ?out|sign ?out|log ?off)\b|تسجيل الخروج|خروج|ログアウト/i;
 const ACCOUNT = /\b(account|profile|settings|preferences|password|billing|subscription|my page)\b|الحساب|حسابي|الملف الشخصي|الإعدادات|كلمة المرور|マイページ|設定/i;
 const RESET = /\b(restart|reset|retry|try again|start over|redo)\b|ابدأ من البداية|أعد المحاولة|إعادة المحاولة|إعادة التعيين|إعادة البدء|من البداية|やり直/i;
-const ASSESSMENT = /\b(test|exam|quiz|assessment)\b|テスト|試験|اختبار|امتحان/i;
+// chapter reviews are quizzes too (QUREO: مراجعة pages hold graded questions and a start-over control)
+const ASSESSMENT = /\b(test|exam|quiz|assessment|review)\b|テスト|試験|اختبار|امتحان|مراجعة/i;
 
 export type Violation = { kind: 'sign_out' | 'destructive' | 'account' | 'reset' | 'assessment'; reason: string; approvable: boolean };
 
