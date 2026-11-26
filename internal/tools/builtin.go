@@ -188,7 +188,8 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	}
 	r.Register(&Tool{Name: "browser.navigate", Description: "Open a URL in the persistent browser and wait until the page is usable.",
 		Input: Obj([]string{"url"}, map[string]*Schema{"url": Str("http(s) URL", 2048), "session": Str("session id", 64),
-			"wait_until": Enum("load state", "commit", "domcontentloaded", "load", "networkidle"), "timeout_ms": Num("timeout", 100, 120000)}),
+			"wait_until": Enum("load state", "commit", "domcontentloaded", "load", "networkidle"), "timeout_ms": Num("timeout", 100, 120000),
+			"force": Bool("reload even when already on this URL")}),
 		Output:  Obj(nil, map[string]*Schema{"url": Str("", 0), "title": Str("", 0), "status": Num("", 0, 999)}),
 		Timeout: 90 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/navigate")})
 	r.Register(&Tool{Name: "browser.prepare", Description: "Prepare a lazily-rendered page: bring the tab forward, walk it to the bottom in steps so every section mounts, revisit sections that stayed empty, then return to the top. Reports what is still unrendered.",
@@ -200,8 +201,8 @@ func RegisterBuiltins(r *Registry, d Deps) {
 			"option": Str("option text exactly as shown", 2000), "index": Num("option index", 0, 200), "settle_ms": Num("pause after a step", 100, 3000), "session": Str("", 64)}),
 		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/quiz")})
 	r.Register(&Tool{Name: "browser.nav", Description: "Adaptive navigation engine: inspect scroll containers/overlays/iframes, reach a target that is off-screen, nested, lazy-loaded, virtualised, hidden or obscured (diagnosing and switching strategy after three failed scrolls), interact with it through alternative methods with verification, or advance to the next question/lesson and verify the transition.",
-		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("operation", "inspect", "reach", "interact", "advance", "state"),
-			"target": {Type: "object", Additional: true, Description: "text, role, name, css, exact"}, "action": Enum("interaction", "click", "check", "uncheck", "select", "expand", "tab"),
+		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("operation", "inspect", "reach", "interact", "advance", "state", "describe"),
+			"target": {Type: "object", Additional: true, Description: "text, role, name, css, exact"}, "action": Enum("interaction", "click", "check", "uncheck", "select", "expand", "tab", "fill"),
 			"value": Str("option for select", 500), "timeout_ms": Num("", 1000, 120000), "visual": Bool("allow OCR as last resort (default true)"), "task_state": Str("", 80), "session": Str("", 64)}),
 		Timeout: 3 * time.Minute, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/nav"),
 		NeedsApproval: func(args map[string]any) (bool, string) {

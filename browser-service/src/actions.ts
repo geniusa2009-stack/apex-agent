@@ -94,7 +94,18 @@ export async function tabs(rt: BrowserRuntime, body: { session?: string; op: 'li
     if (body.op === 'open') await rt.openTab(s, body.url ? checkUrl(body.url).toString() : undefined);
     else if (body.op === 'switch') {
       let idx = body.index;
-      if (idx === undefined && body.url_contains) idx = s.pages.findIndex((p) => p.url().includes(body.url_contains!));
+      if (idx === undefined && body.url_contains) {
+        idx = s.pages.findIndex((p) => p.url().includes(body.url_contains!));
+        if (idx < 0 && rt.cdpUrl) {
+          // In the user's own browser (CDP), an explicitly requested open tab is adopted into the session.
+          const other = s.context.pages().find((p) => !s.pages.includes(p) && p.url().includes(body.url_contains!));
+          if (other) {
+            rt.addPage(s, other);
+            idx = s.pages.indexOf(other);
+          }
+        }
+        if (idx < 0) throw new ApiError(404, 'no_tab', `no open tab whose URL contains "${body.url_contains}"`);
+      }
       rt.switchTab(s, idx ?? -1);
     } else if (body.op === 'close') await rt.closeTab(s, body.index ?? s.active);
     else throw new ApiError(422, 'invalid_request', 'op must be list|open|switch|close');

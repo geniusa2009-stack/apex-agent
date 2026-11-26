@@ -38,6 +38,7 @@ type Client struct {
 	leaseMu     sync.Mutex
 	lease       string
 	unsupported bool // the service predates leases (or is a test double): act without one
+	released    bool // Release was called (shutdown): never re-acquire after that
 }
 
 // New creates a client. Its lease owner is "apexd:<pid>" unless APEX_INSTANCE names this instance.
@@ -54,10 +55,10 @@ func New(base string) *Client {
 func (c *Client) leaseToken(ctx context.Context) string {
 	c.leaseMu.Lock()
 	defer c.leaseMu.Unlock()
-	if c.unsupported || c.lease != "" {
+	if c.unsupported || c.released || c.lease != "" {
 		return c.lease
 	}
-	out, err := c.raw(ctx, "/v1/lease", map[string]any{"op": "acquire", "owner": c.Owner}, "")
+	out, err := c.raw(ctx, "/v1/lease", map[string]any{"op": "acquire", "owner": c.Owner, "pid": os.Getpid()}, "")
 	var be *Error
 	if errors.As(err, &be) && (be.Status == 404 || be.Code == "not_found" || be.Code == "unknown") {
 		c.unsupported = true
@@ -67,6 +68,47 @@ func (c *Client) leaseToken(ctx context.Context) string {
 		c.lease, _ = out["token"].(string)
 	}
 	return c.lease
+}
+
+// KeepLease takes the controller lease now and renews it every `every` until ctx ends, so the browser never sits
+// unowned while APEX runs idle. A lease held by another controller is not fought over: it is retried on the next tick.
+func (c *Client) KeepLease(ctx context.Context, every time.Duration) {
+	renew := func() {
+		c.leaseMu.Lock()
+		unsupported, tok := c.unsupported || c.released, c.lease
+		c.leaseMu.Unlock()
+		if unsupported {
+			return
+		}
+		if tok == "" {
+			c.leaseToken(ctx)
+			return
+		}
+		out, err := c.raw(ctx, "/v1/lease", map[string]any{"op": "acquire", "owner": c.Owner, "token": tok, "pid": os.Getpid()}, "")
+		c.leaseMu.Lock()
+		defer c.leaseMu.Unlock()
+		if err != nil {
+			var be *Error
+			if errors.As(err, &be) && be.Code == "controller_locked" {
+				c.lease = "" // someone else holds it now; re-acquire when it is free
+			}
+			return
+		}
+		if t, _ := out["token"].(string); t != "" {
+			c.lease = t
+		}
+	}
+	renew()
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			renew()
+		}
+	}
 }
 
 // Lease reports the held lease token ("" when none).
@@ -81,6 +123,7 @@ func (c *Client) Release(ctx context.Context) {
 	c.leaseMu.Lock()
 	tok := c.lease
 	c.lease = ""
+	c.released = true
 	c.leaseMu.Unlock()
 	if tok != "" {
 		_, _ = c.raw(ctx, "/v1/lease", map[string]any{"op": "release", "token": tok}, "")

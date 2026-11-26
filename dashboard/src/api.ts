@@ -108,7 +108,7 @@ export function getBrowserActivity(): Promise<{ entries: BrowserActivity[] }> {
 export type NavAttempt = { step: number; phase: string; strategy: string; container?: string; detail: string; moved?: boolean; new_content?: boolean; diagnosis?: string; ms: number };
 export type NavState = {
   phase: string; page: string; page_kind: string; container: string; scroll: { top: number; height: number; client: number } | null;
-  strategy: string; target: string; failed_interactions: number; recovery: string; outcome: string;
+  strategy: string; target: string; failed_interactions: number; failed_total?: number; recovery: string; outcome: string;
   last_transition: { from: string; to: string; at: string; verified: boolean; how: string } | null; task_state: string; history: NavAttempt[]; updated_at: string;
 };
 

@@ -64,7 +64,7 @@ export function acquireProcessLock(key: string, dir = join(homedir(), '.apex', '
 
 // ---------------- controller lease ----------------
 
-export type Lease = { token: string; owner: string; acquired_at: string; expires_at: number; renewals: number };
+export type Lease = { token: string; owner: string; acquired_at: string; expires_at: number; renewals: number; pid?: number };
 
 export class Controller {
   lease?: Lease;
@@ -82,6 +82,13 @@ export class Controller {
   }
 
   active(): Lease | undefined {
+    // A holder on this machine whose process has exited cannot act again: its lease is stale at once (it was killed
+    // before it could release), so a restarted controller is not locked out until the TTL runs out.
+    if (this.lease?.pid && this.lease.pid !== process.pid && !alive(this.lease.pid)) {
+      this.log('holder_exited', this.lease.owner);
+      this.lease = undefined;
+      this.persist?.(undefined);
+    }
     if (this.lease && this.lease.expires_at <= Date.now()) {
       this.log('expired', this.lease.owner);
       this.lease = undefined;
@@ -90,7 +97,7 @@ export class Controller {
     return this.lease;
   }
 
-  acquire(owner: string, ttlMs?: number, token?: string): Lease {
+  acquire(owner: string, ttlMs?: number, token?: string, pid?: number): Lease {
     const cur = this.active();
     if (cur && cur.owner !== owner && cur.token !== token) {
       throw new ApiError(423, 'controller_locked', `the browser is controlled by ${cur.owner} until ${new Date(cur.expires_at).toISOString()}`, { owner: cur.owner, expires_at: cur.expires_at });
@@ -98,7 +105,7 @@ export class Controller {
     const ttl = Math.max(5000, Math.min(ttlMs ?? this.ttlMs, 3600000));
     this.lease = cur && (cur.owner === owner || cur.token === token)
       ? { ...cur, expires_at: Date.now() + ttl, renewals: cur.renewals + 1 }
-      : { token: randomBytes(18).toString('base64url'), owner, acquired_at: new Date().toISOString(), expires_at: Date.now() + ttl, renewals: 0 };
+      : { token: randomBytes(18).toString('base64url'), owner, acquired_at: new Date().toISOString(), expires_at: Date.now() + ttl, renewals: 0, ...(pid ? { pid } : {}) };
     this.log(cur ? 'renewed' : 'acquired', owner);
     this.persist?.(this.lease);
     return this.lease;

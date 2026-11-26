@@ -111,6 +111,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/qureo/session", s.qureoSession)
 	mux.HandleFunc("GET /api/v1/browser/activity", s.browserActivity)
 	mux.HandleFunc("GET /api/v1/browser/navigation", s.browserNavigation)
+	mux.HandleFunc("POST /api/v1/browser/tool", s.browserTool)
 	mux.HandleFunc("GET /api/v1/qureo/doctrine", s.qureoDoctrine)
 	mux.HandleFunc("GET /api/v1/memory/search", s.memorySearch)
 	mux.HandleFunc("GET /api/v1/memory/solutions", s.listSolutions)
@@ -862,6 +863,13 @@ func (s *Server) dashboard() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
+		// The page must always be revalidated, or an upgraded APEX keeps showing the previous dashboard (heuristic
+		// caching of index.html). Built assets carry a content hash in their names and can be cached for good.
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 		http.ServeFile(w, r, p)
 	})
 }

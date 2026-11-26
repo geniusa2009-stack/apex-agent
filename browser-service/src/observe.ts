@@ -21,7 +21,7 @@ export type Control = Descriptor & {
   disabled?: boolean; checked?: boolean; required?: boolean; invalid?: boolean; value?: string; options?: string[]; expanded?: boolean;
 };
 
-export type Editor = { type: 'monaco' | 'codemirror6' | 'codemirror5' | 'ace' | 'textarea' | 'contenteditable'; index: number; name: string; locked?: boolean };
+export type Editor = { type: 'monaco' | 'codemirror6' | 'codemirror5' | 'ace' | 'textarea' | 'contenteditable' | 'blanks'; index: number; name: string; locked?: boolean };
 export type Region = { role: string; name: string; controls: number };
 export type Table = { name: string; headers: string[]; rows: string[][]; total_rows: number };
 export type Dialog = { name: string; text: string; buttons: string[] };
@@ -275,6 +275,11 @@ export function collectPage(opts: { maxText: number; maxControls: number; mark?:
   const push = (type: Editor['type'], list: Element[]) =>
     list.filter(visEditor).forEach((el, index) => {
       const e: Editor = { type, index, name: accName(el) || el.getAttribute('aria-label') || '' };
+      if (type === 'blanks') {
+        // the platform disables the blanks once the exercise is done: still an exercise, but locked
+        const inputs = Array.from(el.querySelectorAll('input[type="text"], input:not([type])')) as HTMLInputElement[];
+        e.locked = inputs.length > 0 && inputs.every((i) => i.disabled || i.readOnly);
+      }
       if (type === 'ace') {
         // Ace keeps a read-only hidden textarea: the platform locks the whole editor this way after an attempt.
         // @ts-ignore Ace attaches its public instance to the container element
@@ -289,6 +294,11 @@ export function collectPage(opts: { maxText: number; maxControls: number; mark?:
   push('ace', Array.from(document.querySelectorAll('.ace_editor')));
   push('textarea', Array.from(document.querySelectorAll('textarea')).filter((t) => !t.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor')));
   push('contenteditable', Array.from(document.querySelectorAll('[contenteditable=""],[contenteditable=true]')).filter((t) => !t.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor')));
+  // Fill-in-the-blank exercises render the program statically (highlighted code, <pre>, <code>) with text inputs in
+  // the lines. They are exercises with an editing surface too; listed last so earlier editor indexes do not move.
+  push('blanks', Array.from(document.querySelectorAll('.ace_static_highlight, pre, code')).filter((b) =>
+    !b.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor') && !b.parentElement?.closest('.ace_static_highlight, pre, code') &&
+    b.querySelector('input[type="text"], input:not([type])') !== null));
 
   const root = (document.querySelector('main,[role=main],article') as HTMLElement | null) ?? document.body;
   let text = root ? root.innerText ?? '' : '';

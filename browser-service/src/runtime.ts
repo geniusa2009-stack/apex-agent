@@ -70,6 +70,8 @@ export class BrowserRuntime {
   stopped = false;
   detached = false; // explicit user disconnect: do not auto-reconnect
   current?: Activity;
+  /** Last page a session was working in, from persisted navigation state (set by the server). */
+  lastPageOf?: (sessionId: string) => string | undefined;
   lastActionMs = 0;
   startedAt = Date.now();
   private starting?: Promise<Browser>;
@@ -131,7 +133,7 @@ export class BrowserRuntime {
     return ctx;
   }
 
-  private addPage(s: Session, page: Page): void {
+  addPage(s: Session, page: Page): void {
     if (s.pages.includes(page)) return;
     s.pages.push(page);
     s.lastUrls.push('');
@@ -215,7 +217,15 @@ export class BrowserRuntime {
     // visible QUREO lesson tab over the APEX dashboard or a blank tab so a
     // browser task starts on the actual learning page the user opened.
     // We never inspect cookies, storage, or hidden application state.
-    const existing = this.cdpUrl ? context.pages().find((p) => /^https:\/\/me-tp\.qureo\.education\//.test(p.url())) : undefined;
+    // After a restart, the tab this session was last working in (persisted navigation state) wins; then a tab matching
+    // BROWSER_ADOPT_TAB_PATTERN (default: a QUREO lesson tab); otherwise a new tab.
+    let existing: Page | undefined;
+    if (this.cdpUrl) {
+      const pages = context.pages();
+      const last = this.lastPageOf?.(id) ?? '';
+      const adopt = new RegExp(process.env.BROWSER_ADOPT_TAB_PATTERN ?? '^https://me-tp\\.qureo\\.education/');
+      existing = (last && pages.find((p) => p.url() === last)) || (last && pages.find((p) => p.url().split('#')[0] === last.split('#')[0])) || pages.find((p) => adopt.test(p.url()));
+    }
     const page = existing ?? await context.newPage();
     this.addPage(s, page);
     s.page = page;

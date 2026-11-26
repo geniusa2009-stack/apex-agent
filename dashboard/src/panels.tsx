@@ -410,7 +410,7 @@ export function NavigationPanel({ lang }: { lang: Lang }) {
         <dt>{t(lang, 'navScroll')}</dt><dd dir="ltr">{st?.scroll ? `${st.scroll.top} / ${st.scroll.height - st.scroll.client}px${pct !== null ? ` (${pct}%)` : ''}` : '—'}</dd>
         <dt>{t(lang, 'navStrategy')}</dt><dd dir="ltr">{st?.strategy || '—'}</dd>
         <dt>{t(lang, 'navTarget')}</dt><dd dir="auto">{st?.target || '—'}</dd>
-        <dt>{t(lang, 'navFailed')}</dt><dd className={st?.failed_interactions ? 'badc' : ''}>{st?.failed_interactions ?? 0}</dd>
+        <dt>{t(lang, 'navFailed')}</dt><dd className={st?.failed_interactions ? 'badc' : ''}>{st?.failed_interactions ?? 0}{st?.failed_total ? ` (${t(lang, 'navTotal')} ${st.failed_total})` : ''}</dd>
         <dt>{t(lang, 'navRecovery')}</dt><dd className="wrap" dir="auto">{st?.recovery || '—'}</dd>
         <dt>{t(lang, 'navTransition')}</dt>
         <dd className="small wrap" dir="ltr">{st?.last_transition ? `${st.last_transition.how} → ${st.last_transition.to}${st.last_transition.verified ? ' ✓' : ''}` : '—'}</dd>

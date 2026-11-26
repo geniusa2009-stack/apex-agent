@@ -183,6 +183,23 @@ describe('adaptive navigation engine', () => {
     assert.equal(end.outcome, 'not_found', 'no forward control on the last page');
   });
 
+  test('a pattern-only target is accepted and reaches the matching control', async () => {
+    await open('/navlab/lesson/q1');
+    const r = await nav({ op: 'reach', target: { pattern: '^(Next|Continue)$' } });
+    assert.equal(r.outcome, 'reached', JSON.stringify(r));
+  });
+
+  test('a blank tab is reported at once instead of waiting for content', async () => {
+    const opened = await post('/v1/tabs', { op: 'open' });
+    assert.equal(opened.status, 200, JSON.stringify(opened.json));
+    const t0 = Date.now();
+    const r = await nav({ op: 'reach', target: { text: 'anything' } });
+    assert.equal(r.outcome, 'not_found');
+    assert.match(r.reason, /blank/);
+    assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+    await post('/v1/tabs', { op: 'close', index: opened.json.active });
+  });
+
   test('advance never starts a graded test', async () => {
     await open('/navlab/test-gate');
     const r = await nav({ op: 'advance' });

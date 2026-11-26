@@ -174,6 +174,10 @@ func cachedRuntimes(sb *execution.Sandbox) func(ctx context.Context) (map[string
 // Start starts the agent workers and background probes.
 func (a *App) Start(ctx context.Context) error {
 	a.Router.ProbeAll(ctx)
+	if a.Browser != nil {
+		// Own the browser from the start and keep owning it while APEX runs (the lease TTL is 120 s).
+		go a.Browser.KeepLease(ctx, 30*time.Second)
+	}
 	go func() {
 		t := time.NewTicker(60 * time.Second)
 		defer t.Stop()

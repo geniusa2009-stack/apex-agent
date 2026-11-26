@@ -97,6 +97,27 @@ vl.scrollTop=600*30;render();vl.addEventListener('scroll',render);</script>`),
   '/navlab/late-shell': () =>
     page('Shell', `<div id="app"></div><script>setTimeout(()=>{document.getElementById('app').innerHTML='<main><h1>Lesson</h1>'+Array.from({length:40},(_,i)=>'<p style="height:60px">Part '+(i+1)+'</p>').join('')+'<button onclick="hit(\\'late\\')">Try writing the code</button><p id="status"></p></main>';},2500);</script>`),
 
+  // fill-in-the-blank exercise: the program is static highlighted code with a text input in line 1 (QUREO's structure)
+  '/navlab/blanks': () =>
+    page('Blanks', `<main><h1>Try writing the code!</h1><section><pre>print("other exercise")</pre><button type="button" onclick="hit('other-run')">Run code</button></section><p>(1) Assign 80 to the variable books.</p>${filler(14)}
+<section id="ex"><form><div id="code1" style="height:120px"><div class="ace-monokai"><div class="ace_static_highlight ace_show_gutter">
+<div class="ace_line"><span class="ace_gutter ace_gutter-cell"></span><span><input type="text" name="fitbBlock1" value="" autocomplete="off"></span></div>
+<div class="ace_line"><span class="ace_gutter ace_gutter-cell"></span>if books == 100:</div>
+<div class="ace_line"><span class="ace_gutter ace_gutter-cell"></span>    print("Reading Champion Badge")</div></div></div></div></form>
+<button type="button" onclick="run()">Run code</button><div aria-label="Result console" id="console"></div></section>${filler(6)}<p id="status"></p></main>
+<script>function run(){const v=document.querySelector('input[name=fitbBlock1]').value.trim();const out=document.getElementById('console');hit('run:'+v);
+const ok=/^books *= *80$/.test(v);out.textContent = ok ? '(no output) — books is 80, so nothing is printed.' : (v ? 'NameError or wrong value: '+v : 'Fill in the blank first.');
+if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`),
+
+  // lesson list: open lessons are links; locked ones are plain text in a plain box (the live platform's structure)
+  '/navlab/lesson-list': () =>
+    page('Chapter', `<main><h1>Chapter 5</h1><ol><li><a href="/navlab/chapter/2" onclick="hit('open-lesson')"><span>Statement lesson</span></a></li>
+<li><div class="locked-card" style="cursor:default"><span>Practice lesson</span></div></li></ol><p id="status"></p></main>`),
+
+  // a sign-in wall (the session expired): nothing behind it is reachable, and signing in is the user's
+  '/navlab/login': () =>
+    page('Sign in', `<main><h1>Sign in</h1><form><label>ID <input name="id"></label><label>Password <input type="password" name="pw"></label><button type="button">Sign in</button></form>${filler(20)}</main>`),
+
   // a chapter end whose only way on is a graded test: advance must not take it
   '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
   '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),

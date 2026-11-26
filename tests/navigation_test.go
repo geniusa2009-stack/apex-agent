@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -134,4 +135,57 @@ func fmtAny(v any) string {
 		return s
 	}
 	return ""
+}
+
+func TestOperatorBrowserRouteGoesThroughApexAndRefusesUnsafeTools(t *testing.T) {
+	br, lab := startLiveBrowser(t)
+	resetNavLab(lab)
+	e := newEnv(t, envOpts{browserURL: br})
+	code, out := e.do("POST", "/api/v1/browser/tool", map[string]any{"tool": "browser.navigate", "args": map[string]any{"url": lab + "/navlab/long", "force": true}}, nil)
+	if code != 200 {
+		t.Fatalf("navigate: %d %v", code, out)
+	}
+	body := map[string]any{"tool": "browser.nav", "idempotency_key": "op-1", "args": map[string]any{"op": "interact", "target": map[string]any{"role": "button", "name": "Reach me"}}}
+	if code, out = e.do("POST", "/api/v1/browser/tool", body, nil); code != 200 || out["outcome"] != "completed" {
+		t.Fatalf("interact: %d %v", code, out)
+	}
+	if code, out = e.do("POST", "/api/v1/browser/tool", body, nil); code != 200 || out["deduplicated"] != true {
+		t.Fatalf("replayed operator action was not deduplicated: %d %v", code, out)
+	}
+	if got := labClicks(t, lab); len(got) != 1 {
+		t.Fatalf("clicked %d times: %v", len(got), got)
+	}
+	for _, bad := range []map[string]any{
+		{"tool": "browser.quiz", "args": map[string]any{"op": "state"}},
+		{"tool": "browser.editor", "args": map[string]any{"op": "set", "code": "x"}},
+		{"tool": "fs.write", "args": map[string]any{}},
+	} {
+		if code, _ := e.do("POST", "/api/v1/browser/tool", bad, nil); code != 403 {
+			t.Fatalf("%v → %d, want 403", bad["tool"], code)
+		}
+	}
+	// an irreversible-looking click needs approval and is never auto-approved here
+	e.do("POST", "/api/v1/browser/tool", map[string]any{"tool": "browser.navigate", "args": map[string]any{"url": lab + "/irreversible"}}, nil)
+	if code, out = e.do("POST", "/api/v1/browser/tool", map[string]any{"tool": "browser.nav", "args": map[string]any{"op": "interact", "target": map[string]any{"role": "button", "name": "Delete account"}}}, nil); code != 409 {
+		t.Fatalf("irreversible click → %d %v, want 409", code, out)
+	}
+}
+
+func TestDashboardPageIsAlwaysRevalidated(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	dir := t.TempDir()
+	_ = os.MkdirAll(dir+"/assets", 0o755)
+	_ = os.WriteFile(dir+"/index.html", []byte("<html></html>"), 0o644)
+	_ = os.WriteFile(dir+"/assets/app-abc123.js", []byte("x"), 0o644)
+	e.app.Server.DashboardDir = dir
+	for path, want := range map[string]string{"/": "no-cache", "/assets/app-abc123.js": "public, max-age=31536000, immutable"} {
+		r, err := http.Get(e.http.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if got := r.Header.Get("Cache-Control"); got != want {
+			t.Fatalf("%s: Cache-Control %q, want %q", path, got, want)
+		}
+	}
 }

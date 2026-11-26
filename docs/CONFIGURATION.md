@@ -77,6 +77,7 @@ API keys are never logged, never returned by `/providers`, and never stored in m
 | `BROWSER_LEASE_TTL_MS` | `120000` | How long the controller lease lasts without use. Every authorised request renews it. |
 | `BROWSER_ALLOW_SHARED_CDP` | *(unset)* | `1` lets a second browser service attach to the same Chrome. Not recommended: two controllers race on the same tabs. |
 | `APEX_INSTANCE` | `apexd:<pid>` | The owner name APEX uses for the controller lease. |
+| `BROWSER_ADOPT_TAB_PATTERN` | `^https://me-tp\.qureo\.education/` | CDP mode: regular expression for a tab to adopt when the session has no remembered tab. |
 | `BROWSER_BLOCKED_DOMAINS` | *(unset)* | Comma-separated domains the browser must not open. |
 | `BROWSER_ALLOW_LOCALHOST` | `true` | `false` forbids navigating to loopback addresses. |
 | `BROWSER_HEALTH_INTERVAL_MS` | `5000` | Browser health-check interval (crash detection). |

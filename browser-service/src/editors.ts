@@ -9,11 +9,26 @@ const SELECTORS: Record<Editor['type'], string> = {
   codemirror6: '.cm-editor',
   codemirror5: '.CodeMirror',
   ace: '.ace_editor',
+  // static code with fill-in inputs (outermost code block only)
+  blanks: '.ace_static_highlight:has(input[type="text"]), pre:has(input[type="text"]):not(.ace_static_highlight *), code:has(input[type="text"]):not(pre *):not(.ace_static_highlight *)',
   textarea: 'textarea:not(.monaco-editor textarea):not(.CodeMirror textarea):not(.cm-editor textarea):not(.ace_editor textarea)',
   contenteditable: '[contenteditable=""]:not(.cm-content):not(.ace_editor *),[contenteditable="true"]:not(.cm-content):not(.ace_editor *)',
 };
 
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+
+/** The program of a fill-in-the-blank block, with each input shown as ⟦its value⟧ (or ⟦____⟧ when empty). */
+export function blankCodeText(el: Element): string {
+  const clone = el.cloneNode(true) as HTMLElement;
+  const live = Array.from(el.querySelectorAll('input'));
+  Array.from(clone.querySelectorAll('input')).forEach((inp, i) => {
+    const v = (live[i] as HTMLInputElement | undefined)?.value ?? '';
+    inp.replaceWith(document.createTextNode(`⟦${v || '____'}⟧`));
+  });
+  clone.querySelectorAll('.ace_gutter, .ace_gutter-cell').forEach((g) => g.remove());
+  clone.querySelectorAll('.ace_line, div, br').forEach((n) => n.after(document.createTextNode('\n')));
+  return (clone.textContent ?? '').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{2,}/g, '\n').trim();
+}
 
 export async function detectEditors(page: Page): Promise<Editor[]> {
   const found: Editor[] = [];
@@ -54,6 +69,8 @@ export async function readEditor(page: Page, ed: Editor): Promise<{ text: string
       return { text: await loc.inputValue(), method: 'inputValue' };
     case 'contenteditable':
       return { text: await loc.innerText(), method: 'innerText' };
+    case 'blanks':
+      return { text: await loc.evaluate(blankCodeText), method: 'static-code-with-inputs' };
     case 'codemirror5': {
       const v = await loc.evaluate((el) => {
         // @ts-ignore CodeMirror 5 attaches its public instance to the wrapper element
@@ -128,6 +145,7 @@ export type SetResult = { editor: Editor; verified: boolean; strategy: string; a
 export async function setEditor(page: Page, code: string, want?: { type?: string; index?: number }): Promise<SetResult> {
   const t0 = now();
   const ed = await pickEditor(page, want);
+  if (ed.type === 'blanks') throw new ApiError(422, 'blanks_editor', 'this exercise is fill-in-the-blank: fill each blank (browser.nav interact action=fill) instead of replacing the program');
   const loc = locate(page, ed);
   await loc.waitFor({ state: 'visible', timeout: 5000 });
   const attempts: string[] = [];

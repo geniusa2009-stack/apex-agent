@@ -80,6 +80,19 @@ describe('single controller', () => {
     await post(api, '/v1/lease', { op: 'release', token: b.json.token });
   });
 
+  test('a lease whose holder process exited is freed at once, not after its TTL', async () => {
+    const api = await listen(createApp(rt, { stateDir: mkdtempSync(join(tmpdir(), 'apex-lease-')) }));
+    const child = spawn('sleep', ['30']);
+    const held = await post(api, '/v1/lease', { op: 'acquire', owner: 'apexd:old', pid: child.pid, ttl_ms: 600000 });
+    assert.equal(held.status, 200);
+    assert.equal((await post(api, '/v1/lease', { op: 'acquire', owner: 'apexd:new' })).status, 423, 'locked while the holder lives');
+    child.kill();
+    await new Promise((r) => child.once('exit', r));
+    const next = await post(api, '/v1/lease', { op: 'acquire', owner: 'apexd:new' });
+    assert.equal(next.status, 200, JSON.stringify(next.json));
+    await post(api, '/v1/lease', { op: 'release', token: next.json.token });
+  });
+
   test('process lock: a live holder refuses a second controller; a dead holder is taken over', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'apex-locks-'));
     const first = acquireProcessLock('cdp-127.0.0.1-9222', dir);
@@ -162,6 +175,71 @@ describe('fixes found on the live platform', () => {
     assert.equal(r.json.outcome, 'completed', JSON.stringify(r.json.reach));
     assert.ok(r.json.reach.attempts.some((a: any) => a.strategy === 'wait_for_content'));
     assert.deepEqual(await clicks(), ['late']);
+  });
+
+  test('a fill-in-the-blank exercise is detected as an editor, read, filled with verification, run, and its output read', async () => {
+    const api = await listen(createApp(rt, { stateDir: mkdtempSync(join(tmpdir(), 'apex-blanks-')) }));
+    await post(api, '/v1/navigate', { url: lab + '/navlab/blanks', force: true });
+    const reach = await post(api, '/v1/nav', { op: 'reach', target: { css: 'input[name="fitbBlock1"]' } });
+    assert.equal(reach.json.outcome, 'reached', JSON.stringify(reach.json));
+    const obs = await post(api, '/v1/observe', { mode: 'full' });
+    const eds = obs.json.page.editors;
+    const blanksAt = eds.findIndex((e: any) => e.type === 'blanks');
+    assert.ok(blanksAt >= 0, 'the fill-in-the-blank block is listed as an editor: ' + JSON.stringify(eds));
+    const sec = await post(api, '/v1/section', { editor_index: blanksAt });
+    assert.equal(sec.status, 200, JSON.stringify(sec.json));
+    assert.equal(sec.json.editor.type, 'blanks');
+    assert.equal(sec.json.blanks.length, 1);
+    assert.match(sec.json.editor.text, /⟦____⟧\nif books == 100:/);
+    assert.ok(sec.json.controls.some((c: any) => c.name === 'Run code'), 'the section owns its Run control');
+    const set = await post(api, '/v1/editor', { op: 'set', code: 'books = 80', editor: { type: 'blanks', index: 0 } });
+    assert.equal(set.status, 422, 'the program is never replaced wholesale');
+    const fill = await post(api, '/v1/nav', { op: 'interact', action: 'fill', value: 'books = 80', target: { css: 'input[name="fitbBlock1"]' } });
+    assert.equal(fill.json.outcome, 'completed', JSON.stringify(fill.json));
+    const again = await post(api, '/v1/nav', { op: 'interact', action: 'fill', value: 'books = 80', target: { css: 'input[name="fitbBlock1"]' } });
+    assert.equal(again.json.outcome, 'no_action_needed');
+    const read = await post(api, '/v1/editor', { op: 'read', editor: { type: 'blanks', index: 0 } });
+    assert.match(read.json.text, /⟦books = 80⟧/);
+    const run = await post(api, '/v1/nav', { op: 'interact', target: { role: 'button', name: 'Run code', near: 'input[name="fitbBlock1"]' } });
+    assert.equal(run.json.outcome, 'completed', JSON.stringify(run.json));
+    const after = await post(api, '/v1/section', { editor_index: blanksAt });
+    assert.match(after.json.text, /books is 80, so nothing is printed/);
+    // once done, the platform disables the blank: the exercise stays listed, as locked
+    const done = await post(api, '/v1/observe', { mode: 'full' });
+    const ed = done.json.page.editors.find((e: any) => e.type === 'blanks');
+    assert.ok(ed && ed.locked === true, JSON.stringify(done.json.page.editors));
+    assert.equal(after.json.editor.locked, true);
+    assert.deepEqual(await clicks(), ['run:books = 80']);
+  });
+
+  test('a locked lesson card (plain text, no link) is reported blocked quickly; an open one is followed', async () => {
+    const api = await listen(createApp(rt, { stateDir: mkdtempSync(join(tmpdir(), 'apex-cards-')) }));
+    await post(api, '/v1/navigate', { url: lab + '/navlab/lesson-list', force: true });
+    const t0 = Date.now();
+    const locked = await post(api, '/v1/nav', { op: 'interact', target: { text: 'Practice lesson', exact: true } });
+    assert.equal(locked.json.outcome, 'blocked', JSON.stringify(locked.json));
+    assert.match(locked.json.reason, /not an interactive control/);
+    assert.ok(Date.now() - t0 < 2500, `took ${Date.now() - t0} ms`);
+    const open = await post(api, '/v1/nav', { op: 'interact', target: { text: 'Statement lesson', exact: true } });
+    assert.equal(open.json.outcome, 'completed', JSON.stringify(open.json));
+    assert.deepEqual(await clicks(), ['open-lesson']);
+  });
+
+  test('a sign-in wall is reported as blocked at once, for reach and advance', async () => {
+    const api = await listen(createApp(rt, { stateDir: mkdtempSync(join(tmpdir(), 'apex-login-')) }));
+    await post(api, '/v1/navigate', { url: lab + '/navlab/login', force: true });
+    const t0 = Date.now();
+    const r = await post(api, '/v1/nav', { op: 'reach', target: { text: 'Lesson 3' } });
+    assert.equal(r.json.outcome, 'blocked', JSON.stringify(r.json));
+    assert.match(r.json.reason, /sign-in/);
+    const a = await post(api, '/v1/nav', { op: 'advance' });
+    assert.equal(a.json.outcome, 'blocked');
+    assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
+    const st = (await post(api, '/v1/nav', { op: 'state' })).json.state;
+    assert.equal(st.page_kind, 'login');
+    // the dashboard state describes THIS operation: no stale strategy or failures from earlier ones
+    assert.equal(st.history.at(-1).strategy, 'sign_in_wall');
+    assert.equal(st.failed_interactions, 0);
   });
 
   test('advance finds a Next control that mounts only at the end of a nested panel, in one bounded search', async () => {

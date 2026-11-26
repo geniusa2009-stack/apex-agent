@@ -7,7 +7,7 @@ import { prepare } from './prepare.ts';
 import { links } from './links.ts';
 import { gate } from './gate.ts';
 import { quiz } from './quiz.ts';
-import { nav, persistNavStates } from './navigator.ts';
+import { lastPageOf, nav, persistNavStates } from './navigator.ts';
 import { ActionLog, Controller, JsonStore, acquireProcessLock, cdpPort, foreignCdpClients } from './control.ts';
 import type { Lease, ProcessLock } from './control.ts';
 import { join } from 'node:path';
@@ -41,7 +41,7 @@ function send(res: ServerResponse, status: number, body: unknown) {
 function readOnly(key: string, body: any): boolean {
   if (key.startsWith('GET ')) return true;
   if (['POST /v1/observe', 'POST /v1/extract', 'POST /v1/section', 'POST /v1/links', 'POST /v1/visual', 'POST /v1/screenshot', 'POST /v1/activity', 'POST /v1/lease'].includes(key)) return true;
-  if (key === 'POST /v1/nav') return body?.op === 'state' || body?.op === 'inspect';
+  if (key === 'POST /v1/nav') return body?.op === 'state' || body?.op === 'inspect' || body?.op === 'describe';
   if (key === 'POST /v1/editor') return body?.op === 'detect' || body?.op === 'read';
   if (key === 'POST /v1/control') return body?.op === 'stop' || body?.op === 'pause'; // an emergency stop is never locked out
   if (key === 'POST /v1/gate') return body?.dry_run === true;
@@ -63,6 +63,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
   if (leaseStore.data.lease && leaseStore.data.lease.expires_at > Date.now()) controller.lease = leaseStore.data.lease;
   const actions = new ActionLog(join(stateDir, 'actions.json'));
   persistNavStates(join(stateDir, 'nav.json'));
+  rt.lastPageOf ??= lastPageOf;
   let foreign: { at: number; clients: { pid: number; command: string }[] } = { at: 0, clients: [] };
   const foreignClients = () => {
     if (!rt.cdpUrl) return [];
@@ -96,7 +97,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
       switch (b.op) {
         case 'acquire': {
           if (!b.owner) throw new ApiError(422, 'invalid_request', 'owner is required');
-          const l = controller.acquire(String(b.owner).slice(0, 120), b.ttl_ms, b.token);
+          const l = controller.acquire(String(b.owner).slice(0, 120), b.ttl_ms, b.token, Number.isInteger(b.pid) && b.pid > 0 ? b.pid : undefined);
           return { token: l.token, owner: l.owner, expires_at: new Date(l.expires_at).toISOString(), renewals: l.renewals };
         }
         case 'release': return { released: controller.release(String(b.token ?? '')) };

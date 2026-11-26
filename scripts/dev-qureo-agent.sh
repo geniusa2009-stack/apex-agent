@@ -42,7 +42,12 @@ pids=()
 cleanup() {
   echo
   echo "Stopping QUREO Agent…"
-  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  # Stop in reverse start order: apexd first, so it can hand back the browser lease while the browser service is still
+  # running; then the browser service.
+  for ((i=${#pids[@]}-1; i>=0; i--)); do
+    kill "${pids[$i]}" 2>/dev/null || true
+    for _ in $(seq 1 50); do kill -0 "${pids[$i]}" 2>/dev/null || break; sleep 0.1; done
+  done
   wait 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM

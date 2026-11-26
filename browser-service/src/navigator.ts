@@ -12,7 +12,7 @@ import { findText } from './visual.ts';
 import { ApiError, classify, isIrreversible, ms, now } from './util.ts';
 import { JsonStore } from './control.ts';
 
-export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string };
+export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string; near?: string };
 type Box = { x: number; y: number; w: number; h: number };
 
 export type ScrollContainer = {
@@ -38,7 +38,7 @@ export type Outcome = 'reached' | 'no_action_needed' | 'completed' | 'failed' | 
 
 export type NavState = {
   phase: string; page: string; page_kind: string; container: string; scroll: { top: number; height: number; client: number } | null;
-  strategy: string; target: string; failed_interactions: number; recovery: string; outcome: string;
+  strategy: string; target: string; failed_interactions: number; failed_total?: number; recovery: string; outcome: string;
   last_transition: { from: string; to: string; at: string; verified: boolean; how: string } | null;
   task_state: string; history: Attempt[]; updated_at: string;
 };
@@ -47,6 +47,12 @@ const states = new Map<string, NavState>();
 let navStore: JsonStore<{ states: Record<string, NavState> }> | undefined;
 
 /** Keep navigation state on disk so the dashboard and the last verified transition survive a restart. */
+/** The page a session was last working in (persisted), for re-adopting its tab after a restart. */
+export function lastPageOf(sessionId: string): string | undefined {
+  const p = states.get(sessionId)?.page;
+  return p && /^https?:/.test(p) ? p : undefined;
+}
+
 export function persistNavStates(path: string) {
   navStore = new JsonStore(path, { states: {} as Record<string, NavState> });
   for (const [id, st] of Object.entries(navStore.data.states)) if (!states.has(id)) states.set(id, { ...st, phase: 'restored', task_state: 'idle' });
@@ -168,9 +174,11 @@ export async function inspect(page: Page): Promise<Inspection> {
   const raw = await page.evaluate(inspectInPage);
   const text = await page.evaluate(() => (document.body?.innerText || '').slice(0, 20000)).catch(() => '');
   const editors = await page.locator('.monaco-editor,.cm-editor,.CodeMirror,.ace_editor,textarea').filter({ visible: true }).count().catch(() => 0);
+  const password = await page.locator('input[type=password]').filter({ visible: true }).count().catch(() => 0);
   const options = await page.locator('input[type=radio],[role=radio],[role=option]').count().catch(() => 0);
   let kind = 'content';
-  if (raw.overlays.some((o) => o.modal)) kind = 'dialog';
+  if (password > 0 || /\/(login|log-in|signin|sign-in|sign_in|auth)(\/|\?|$)/i.test(new URL(raw.url).pathname + '/')) kind = 'login';
+  else if (raw.overlays.some((o) => o.modal)) kind = 'dialog';
   else if (editors > 0) kind = 'exercise';
   else if (options > 1) kind = 'question';
   else if (completionRe.test(text)) kind = 'completion';
@@ -204,15 +212,23 @@ async function discover(page: Page, t: TargetSpec): Promise<Found | null> {
     for (const loc of candidates(frame, t)) {
       const n = await loc.count().catch(() => 0);
       if (n === 0) continue;
-      // Prefer a visible match; with several, prefer the one inside the viewport.
+      // Prefer a visible match; with several, prefer the one inside the viewport. With `near`, the match closest to
+      // that anchor wins (a page with one "Run" per exercise: the Run that belongs to this exercise's editor).
       let pick = loc.first();
-      let best = -1;
-      for (let i = 0; i < Math.min(n, 10); i++) {
+      let best = -Infinity;
+      const anchor = t.near ? await frame.locator(t.near).first().boundingBox().catch(() => null) : null;
+      if (t.near && !anchor) continue;
+      for (let i = 0; i < Math.min(n, 20); i++) {
         const c = loc.nth(i);
         const vis = await c.isVisible().catch(() => false);
-        const b = vis ? await c.boundingBox().catch(() => null) : null;
+        const b = vis || anchor ? await c.boundingBox().catch(() => null) : null;
         const vp = page.viewportSize() ?? { width: 1280, height: 720 };
-        const score = (vis ? 2 : 0) + (b && b.y >= 0 && b.y + b.height <= vp.height ? 1 : 0);
+        let score = (vis ? 2 : 0) + (b && b.y >= 0 && b.y + b.height <= vp.height ? 1 : 0);
+        if (anchor && b) {
+          // distance in page space; a control below its anchor (Run under the editor) is preferred over one above it
+          const dy = b.y - (anchor.y + anchor.height);
+          score = 10 - (Math.abs(dy) + Math.abs(b.x + b.width / 2 - (anchor.x + anchor.width / 2)) * 0.2 + (dy < -anchor.height ? 400 : 0)) / 100;
+        }
         if (score > best) {
           best = score;
           pick = c;
@@ -474,6 +490,15 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
       return inspect(page);
     });
     if (st) update(st, { page: insp.url, page_kind: insp.page_kind, target: desc });
+    if (/^(about:blank|chrome:\/\/newtab|chrome-error:)/.test(insp.url)) {
+      log({ phase: 'observe', strategy: 'blank_tab', detail: insp.url, diagnosis: 'the tab is blank' });
+      return done('not_found', `the tab is blank (${insp.url}); open a page first`, null, 'none');
+    }
+    if (insp.page_kind === 'login') {
+      log({ phase: 'observe', strategy: 'sign_in_wall', detail: insp.url, diagnosis: 'sign-in required (left to the user)' });
+      // A sign-in wall: the target cannot be on this page, and signing in is the user's to do. Stop at once.
+      return done('blocked', `the page asks for sign-in (${insp.url}); sign-in is left to the user`, null, 'none');
+    }
     if (insp.url !== lastUrl) {
       diagnoses.push(`unexpected navigation ${lastUrl} → ${insp.url}; re-observing`);
       lastUrl = insp.url;
@@ -594,6 +619,17 @@ export async function reach(page: Page, t: TargetSpec, opts: { timeout_ms?: numb
       continue;
     }
     noProgress++;
+    // At the edge already: give late content one short chance to arrive, then diagnose now instead of spending two
+    // more scroll attempts on a region that cannot move (each boundary used to cost three wasted scrolls).
+    if (noProgress < 3 && after) {
+      const d = dirOf.get(container.id) ?? 1;
+      const atEdge = d === 1 ? after.top + after.client >= after.height - 2 : after.top <= 1;
+      if (atEdge) {
+        await sleep(600);
+        const again = await readContainer(page, container.id);
+        if (again && again.height === after.height && again.top === after.top) noProgress = 3;
+      }
+    }
     if (noProgress < 3) continue;
     // Three consecutive attempts without movement: diagnose, then change strategy.
     noProgress = 0;
@@ -651,7 +687,7 @@ async function visualLocate(page: Page, text: string): Promise<{ x: number; y: n
 
 // ---------------- INTERACT ----------------
 
-export type InteractAction = 'click' | 'check' | 'uncheck' | 'select' | 'expand' | 'tab';
+export type InteractAction = 'click' | 'check' | 'uncheck' | 'select' | 'expand' | 'tab' | 'fill';
 
 type Fingerprint = { url: string; nodes: number; text: number; hash: number };
 async function fingerprint(page: Page): Promise<Fingerprint> {
@@ -731,6 +767,25 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   if (action === 'uncheck' && s0.checked === false) return res('no_action_needed', 'already unchecked', 'none', []);
   if (action === 'expand' && (s0.expanded === 'true' || s0.open === true)) return res('no_action_needed', 'already expanded', 'none', []);
   if (action === 'tab' && s0.selected === 'true') return res('no_action_needed', 'tab already selected', 'none', []);
+  if (action === 'fill') {
+    // Fill a text input and verify its value; on mismatch clear it and type through the keyboard instead.
+    if (opts.value === undefined) throw new ApiError(422, 'invalid_request', 'value is required for fill');
+    const want = opts.value;
+    const tried: InteractResult['methods_tried'] = [];
+    const readVal = () => loc.inputValue({ timeout: 1500 }).catch(() => null);
+    if ((await readVal()) === want) return res('no_action_needed', 'the input already holds this value', 'none', []);
+    for (const [name, run] of [
+      ['fill', () => loc.fill(want, { timeout: 3000 })],
+      ['keyboard', async () => { await loc.click({ timeout: 3000 }); await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+A`); await page.keyboard.press('Backspace'); await page.keyboard.insertText(want); }],
+    ] as [string, () => Promise<void>][]) {
+      let err = '';
+      try { await run(); } catch (e) { err = (e as Error).message.split('\n')[0].slice(0, 200); }
+      const got = await readVal();
+      tried.push({ method: name, delivered: !err, effect: `value=${JSON.stringify(got)}`, ...(err ? { error: err } : {}) });
+      if (got === want) return res('completed', `input holds ${JSON.stringify(want)} (verified)`, name, tried, await fingerprint(page));
+    }
+    return res('failed', 'the input did not take the value', tried.at(-1)?.method ?? 'none', tried, await fingerprint(page));
+  }
   if (action === 'select') {
     if (!opts.value) throw new ApiError(422, 'invalid_request', 'value is required for select');
     try {
@@ -764,6 +819,27 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
     }
   };
   const isToggle = action === 'check' || action === 'uncheck';
+  // Is anything here clickable at all? A link, button, ARIA role, handler, focusable element or pointer cursor on the
+  // element or up to three ancestors. Locked lesson cards are plain text in a plain box: they get one real click to be
+  // sure, and when nothing changes they are reported as blocked instead of being retried with timeouts.
+  const interactive = await loc.evaluate((el) => {
+    for (let n: Element | null = el, i = 0; n && i < 4; i++, n = n.parentElement) {
+      const h = n as HTMLElement;
+      if (h.matches('a[href],button,input,select,textarea,summary,label,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[onclick]')) return true;
+      if (h.tabIndex >= 0 && h.hasAttribute('tabindex')) return true;
+      if (getComputedStyle(h).cursor === 'pointer') return true;
+    }
+    return false;
+  }, undefined, { timeout: 1500 }).catch(() => true);
+  if (!interactive && action === 'click') {
+    const b = await loc.boundingBox().catch(() => null);
+    if (b) await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+    const v = await (async () => { await settle(page, 1200); return fingerprint(page); })();
+    const changed = v.url !== fp0.url || v.hash !== fp0.hash || v.nodes !== fp0.nodes;
+    if (changed) return res('completed', 'clicked a plain element; the page changed', 'mouse', [{ method: 'mouse', delivered: true, effect: 'page changed' }], v);
+    return res('blocked', 'the element is not an interactive control (no link, button, role, handler or pointer cursor) and a real click changed nothing: likely locked or display-only', 'mouse',
+      [{ method: 'mouse', delivered: true, effect: 'no visible change' }], v);
+  }
   const methods: { name: string; run: () => Promise<void> }[] = [
     { name: 'locator', run: () => loc.click({ timeout: 3000 }) },
     {
@@ -778,7 +854,10 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
           const x = b.x + b.width * fx, y = b.y + b.height * fy;
           const hits = await loc.evaluate((el, p) => {
             const hit = document.elementFromPoint(p.x, p.y);
-            return !!hit && (el === hit || el.contains(hit) || (hit.closest('label') as HTMLLabelElement | null)?.control === el);
+            // the element itself, its content, its label, or its own card (an ancestor up to three levels) counts as a hit
+            let anc: Element | null = el.parentElement, near = false;
+            for (let i = 0; anc && i < 3; i++, anc = anc.parentElement) if (anc === hit) near = true;
+            return !!hit && (el === hit || el.contains(hit) || near || (hit.closest('label') as HTMLLabelElement | null)?.control === el);
           }, { x, y }).catch(() => false);
           if (hits) {
             await page.mouse.click(x, y);
@@ -820,7 +899,7 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
     const delivered = !err && (await probeHit(page, found.frame, token));
     const v = err ? { ok: false, effect: 'not executed', fp: fp0 } : await verify();
     tried.push({ method: m.name, delivered: delivered || v.ok, effect: v.effect, ...(err ? { error: err } : {}) });
-    if (opts.st) update(opts.st, { strategy: `interact_${m.name}`, failed_interactions: opts.st.failed_interactions + (v.ok ? 0 : 1) });
+    if (opts.st) update(opts.st, { strategy: `interact_${m.name}`, failed_interactions: opts.st.failed_interactions + (v.ok ? 0 : 1), failed_total: (opts.st.failed_total ?? 0) + (v.ok ? 0 : 1) });
     if (v.ok) {
       if (opts.st && (v.fp.url !== fp0.url || v.fp.hash !== fp0.hash)) update(opts.st, { last_transition: { from: fp0.url, to: v.fp.url, at: new Date().toISOString(), verified: true, how: `${action} ${desc} via ${m.name}` } });
       return res('completed', `${action} verified: ${v.effect}`, m.name, tried, v.fp);
@@ -861,23 +940,51 @@ export async function discoverForward(page: Page): Promise<{ name: string; role:
 
 // ---------------- HTTP op ----------------
 
-type Body = { session?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state'; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
+type Body = { session?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe'; nth?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
 
 export async function nav(rt: BrowserRuntime, body: Body) {
   const s = await rt.session(body.session);
   const st = stateOf(s);
   if (body.op === 'state') return { state: st };
+  if (body.op === 'describe') {
+    // Diagnostics: what an element really is (tag, classes, attributes, ancestors, markup) — read-only.
+    const t = body.target ?? {};
+    const out: Record<string, unknown>[] = [];
+    for (const frame of s.page.frames()) {
+      for (const loc of candidates(frame, t)) {
+        const n = Math.min(await loc.count().catch(() => 0), 8);
+        for (let i = 0; i < n && out.length < 8; i++) {
+          const d = await loc.nth(i).evaluate((el) => {
+            const h = el as HTMLElement;
+            const r = h.getBoundingClientRect();
+            const cs = getComputedStyle(h);
+            const chain: string[] = [];
+            for (let p: HTMLElement | null = h; p && chain.length < 7; p = p.parentElement) chain.push(`${p.tagName.toLowerCase()}${p.id ? '#' + p.id : ''}${typeof p.className === 'string' && p.className ? '.' + p.className.trim().split(/\s+/).slice(0, 3).join('.') : ''}`);
+            const attrs: Record<string, string> = {};
+            for (const a of Array.from(h.attributes).slice(0, 16)) attrs[a.name] = a.value.slice(0, 120);
+            const inputs = Array.from(h.querySelectorAll('textarea,input,[contenteditable],.ace_editor,.monaco-editor,.CodeMirror,.cm-editor')).slice(0, 8)
+              .map((x) => `${x.tagName.toLowerCase()}${typeof (x as HTMLElement).className === 'string' && (x as HTMLElement).className ? '.' + (x as HTMLElement).className.trim().split(/\s+/).slice(0, 3).join('.') : ''}${x.getAttribute('contenteditable') ? '[contenteditable]' : ''}${(x as HTMLInputElement).readOnly ? '[readonly]' : ''}`);
+            return { tag: h.tagName.toLowerCase(), attrs, chain, box: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+              display: cs.display, visibility: cs.visibility, pointer_events: cs.pointerEvents, text: (h.innerText || '').slice(0, 300), inputs, html: h.outerHTML.slice(0, 1200) };
+          }).catch((e) => ({ error: String(e).slice(0, 200) }));
+          out.push({ frame: frame === s.page.mainFrame() ? 'main' : frame.url(), index: i, ...d });
+        }
+      }
+    }
+    return { url: s.page.url(), matches: out };
+  }
   if (body.op === 'inspect') {
     const insp = await inspect(s.page);
     update(st, { page: insp.url, page_kind: insp.page_kind, phase: 'observe' });
     return { inspection: insp, state: st };
   }
   const t = body.target ?? {};
-  if (body.op !== 'advance' && !t.text && !t.name && !t.css && !t.role) throw new ApiError(422, 'invalid_request', 'target needs text, name, role or css');
+  if (body.op !== 'advance' && !t.text && !t.name && !t.css && !t.role && !t.pattern) throw new ApiError(422, 'invalid_request', 'target needs text, name, role, css or pattern');
   return rt.enqueue(s, async () => {
     rt.current = { action: `nav.${body.op}`, strategy: '', wait: '', startedAt: Date.now() };
     const t0 = now();
-    update(st, { task_state: body.task_state ?? 'running', outcome: '', recovery: '' });
+    // Per-operation fields start fresh, so the dashboard never shows a previous operation's strategy or failures.
+    update(st, { task_state: body.task_state ?? 'running', outcome: '', recovery: '', strategy: '', target: JSON.stringify(t).slice(0, 120), failed_interactions: 0 });
     try {
       const exec = async (): Promise<Record<string, unknown>> => {
         const page = s.page;
@@ -894,6 +1001,11 @@ export async function nav(rt: BrowserRuntime, body: Body) {
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else {
           // advance: discover forward controls (no fixed selector), reach the best one, click, verify the transition.
+          const here = await inspect(page).catch(() => null);
+          if (here?.page_kind === 'login') {
+            update(st, { outcome: 'blocked', phase: 'verify' });
+            return { outcome: 'blocked', reason: `the page asks for sign-in (${here.url}); sign-in is left to the user`, candidates: [] };
+          }
           let cands = await discoverForward(page);
           if (cands.length === 0) {
             // Forward controls often sit at the end of a lazily rendered or nested region: one bounded search for any of them.

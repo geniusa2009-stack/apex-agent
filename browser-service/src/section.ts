@@ -33,7 +33,11 @@ export async function section(rt: BrowserRuntime, body: { session?: string; edit
         const owner = el.closest('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor');
         return !owner || owner === el;
       };
-      const editors = Array.from(document.querySelectorAll('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor,textarea')).filter((e) => primary(e) && vis(e));
+      // Live editors first (document order), then fill-in-the-blank code blocks, matching the order in observations.
+      const blankBlocks = Array.from(document.querySelectorAll('.ace_static_highlight, pre, code')).filter((b) =>
+        vis(b) && !b.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor') && !b.parentElement?.closest('.ace_static_highlight, pre, code') &&
+        b.querySelector('input[type="text"], input:not([type])') !== null);
+      const editors = [...Array.from(document.querySelectorAll('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor,textarea')).filter((e) => primary(e) && vis(e)), ...blankBlocks];
       const editor = editors[idx] as any;
       if (!editor) return { found: false };
       const runLike = /تشغيل|run|execute|check|実行|判定|تحقق/i;
@@ -67,19 +71,28 @@ export async function section(rt: BrowserRuntime, body: { session?: string; edit
         })
         .filter((c) => c.name);
       const cls = String(editor.className ?? '');
-      const type = editor.env?.editor ? 'ace' : cls.includes('monaco') ? 'monaco' : cls.includes('CodeMirror') ? 'codemirror5' : cls.includes('cm-editor') ? 'codemirror6' : editor.tagName.toLowerCase() === 'textarea' ? 'textarea' : 'contenteditable';
+      const isBlanks = blankBlocks.includes(editor);
+      const type = isBlanks ? 'blanks' : editor.env?.editor ? 'ace' : cls.includes('monaco') ? 'monaco' : cls.includes('CodeMirror') ? 'codemirror5' : cls.includes('cm-editor') ? 'codemirror6' : editor.tagName.toLowerCase() === 'textarea' ? 'textarea' : 'contenteditable';
       // Fill-in-the-blank exercises render text inputs inside the code area; report them so the agent can decide.
       const blanks = Array.from((root as Element).querySelectorAll('input[type="text"],input:not([type])'))
-        .filter((el) => vis(el) && !(el as HTMLInputElement).disabled)
+        .filter((el) => vis(el))
         .slice(0, 20)
         .map((el, index) => {
           const inp = el as HTMLInputElement;
-          return { index, value: inp.value, placeholder: inp.getAttribute('placeholder') ?? '' };
+          return { index, value: inp.value, placeholder: inp.getAttribute('placeholder') ?? '', ...(inp.disabled || inp.readOnly ? { disabled: true } : {}) };
         });
       const ed = editor.env?.editor;
-      const value = ed && typeof ed.getValue === 'function' ? String(ed.getValue()) : String((editor as HTMLTextAreaElement).value ?? '');
-      const locked = !!(ed && typeof ed.getReadOnly === 'function' && ed.getReadOnly());
-      const source = ed && typeof ed.getValue === 'function' ? 'ace#getValue' : 'value';
+      const blankText = (): string => {
+        const clone = (editor as HTMLElement).cloneNode(true) as HTMLElement;
+        const live = Array.from((editor as HTMLElement).querySelectorAll('input'));
+        Array.from(clone.querySelectorAll('input')).forEach((inp, i) => inp.replaceWith(document.createTextNode(`⟦${(live[i] as HTMLInputElement | undefined)?.value || '____'}⟧`)));
+        clone.querySelectorAll('.ace_gutter, .ace_gutter-cell').forEach((g) => g.remove());
+        clone.querySelectorAll('.ace_line, div, br').forEach((n) => n.after(document.createTextNode('\n')));
+        return (clone.textContent ?? '').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{2,}/g, '\n').trim();
+      };
+      const value = isBlanks ? blankText() : ed && typeof ed.getValue === 'function' ? String(ed.getValue()) : String((editor as HTMLTextAreaElement).value ?? '');
+      const locked = isBlanks ? blanks.length > 0 && blanks.every((b) => (b as { disabled?: boolean }).disabled) : !!(ed && typeof ed.getReadOnly === 'function' && ed.getReadOnly());
+      const source = isBlanks ? 'static-code-with-inputs' : ed && typeof ed.getValue === 'function' ? 'ace#getValue' : 'value';
       // The exercise's own "example: result" panel, read from its container: the panel header plus the value it shows.
       // Reading that element keeps the panel's value apart from whatever follows it on the page (the hint list), so
       // the expected result is not padded with unrelated text.
