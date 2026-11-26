@@ -710,6 +710,15 @@ func registerQureoMode(r *Registry, d Deps) {
 				if errors.As(err, &be) && be.Code == "approval_required" {
 					return nil, &ErrApprovalRequired{Reason: be.Message}
 				}
+				if err != nil && ctx.Err() == nil && runControlUnreachable(err) {
+					// The control exists but could not be clicked as it stood (off-screen in a nested region, covered by a
+					// sticky bar or an overlay): bring it into reach with the navigation engine, then press it once more.
+					if r, rerr := d.Browser.Do(ctx, "/v1/nav", map[string]any{"op": "reach", "target": target, "session": session, "visual": false, "timeout_ms": 15000.0}); rerr == nil {
+						if o := fmt.Sprint(r["outcome"]); o == "reached" || o == "no_action_needed" {
+							clicked, err = d.Browser.Do(ctx, "/v1/act", act)
+						}
+					}
+				}
 				if err != nil {
 					return nil, fmt.Errorf("pressing %v: %w", target, err)
 				}
@@ -1243,4 +1252,18 @@ func trunc(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// runControlUnreachable reports a click failure caused by where the control is (not found in view, covered, not
+// visible, timed out), which the navigation engine can fix, as opposed to a refusal or an approval requirement.
+func runControlUnreachable(err error) bool {
+	var be *browser.Error
+	if errors.As(err, &be) {
+		switch be.Code {
+		case "not_found", "not_visible", "obscured", "timeout", "not_actionable", "intercepted":
+			return true
+		}
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "intercept") || strings.Contains(m, "not visible") || strings.Contains(m, "outside of the viewport") || strings.Contains(m, "timeout")
 }

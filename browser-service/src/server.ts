@@ -7,6 +7,7 @@ import { prepare } from './prepare.ts';
 import { links } from './links.ts';
 import { gate } from './gate.ts';
 import { quiz } from './quiz.ts';
+import { nav } from './navigator.ts';
 import { BrowserRuntime } from './runtime.ts';
 import { ApiError, classify, config } from './util.ts';
 
@@ -46,6 +47,8 @@ export function createApp(rt: BrowserRuntime): Server {
     'POST /v1/links': (b) => links(rt, b),
     'POST /v1/gate': (b) => gate(rt, b),
     'POST /v1/quiz': (b) => quiz(rt, b),
+    'POST /v1/nav': (b) => nav(rt, b),
+    'GET /v1/nav': () => nav(rt, { op: 'state' }),
     'GET /v1/activity': async () => ({ entries: rt.activity.slice(-50).reverse(), current: rt.current ?? null }),
     'POST /v1/activity': async () => ({ entries: rt.activity.slice(-50).reverse(), current: rt.current ?? null }),
     'POST /v1/visual': (b) => visualOp(rt, b),

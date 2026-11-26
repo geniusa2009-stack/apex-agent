@@ -199,6 +199,22 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		Input: Obj(nil, map[string]*Schema{"op": Enum("state, choose, advance or start", "state", "choose", "advance", "start"),
 			"option": Str("option text exactly as shown", 2000), "index": Num("option index", 0, 200), "settle_ms": Num("pause after a step", 100, 3000), "session": Str("", 64)}),
 		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/quiz")})
+	r.Register(&Tool{Name: "browser.nav", Description: "Adaptive navigation engine: inspect scroll containers/overlays/iframes, reach a target that is off-screen, nested, lazy-loaded, virtualised, hidden or obscured (diagnosing and switching strategy after three failed scrolls), interact with it through alternative methods with verification, or advance to the next question/lesson and verify the transition.",
+		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("operation", "inspect", "reach", "interact", "advance", "state"),
+			"target": {Type: "object", Additional: true, Description: "text, role, name, css, exact"}, "action": Enum("interaction", "click", "check", "uncheck", "select", "expand", "tab"),
+			"value": Str("option for select", 500), "timeout_ms": Num("", 1000, 120000), "visual": Bool("allow OCR as last resort (default true)"), "task_state": Str("", 80), "session": Str("", 64)}),
+		Timeout: 3 * time.Minute, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/nav"),
+		NeedsApproval: func(args map[string]any) (bool, string) {
+			if op := strArg(args, "op"); op != "interact" && op != "advance" {
+				return false, ""
+			}
+			t, _ := args["target"].(map[string]any)
+			label := strings.TrimSpace(fmt.Sprint(t["name"], " ", t["text"]))
+			if (strArg(args, "action") == "" || strArg(args, "action") == "click") && security.IsIrreversible(label) {
+				return true, fmt.Sprintf("clicking %q looks irreversible", label)
+			}
+			return false, ""
+		}})
 	r.Register(&Tool{Name: "browser.gate", Description: "Complete a screen that waits behind a checkbox: find an unchecked box with a visible label that shares a container with a disabled button, tick it through a real click, verify the state, then press the button that became enabled. A disabled box is reported, never forced.",
 		Input:   Obj(nil, map[string]*Schema{"dry_run": Bool("only inspect, change nothing"), "settle_ms": Num("pause after each step", 100, 3000), "session": Str("", 64)}),
 		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/gate")})

@@ -179,6 +179,14 @@ func (a *Agent) BrowserActivity(ctx context.Context) (map[string]any, error) {
 	return a.browser.Do(ctx, "/v1/activity", nil)
 }
 
+// BrowserNavigation returns the navigation engine's live state (page, container, scroll, strategy, recovery, transition).
+func (a *Agent) BrowserNavigation(ctx context.Context) (map[string]any, error) {
+	if a.browser == nil {
+		return nil, fmt.Errorf("no browser service is configured")
+	}
+	return a.browser.Do(ctx, "/v1/nav", map[string]any{"op": "state"})
+}
+
 // New creates an agent and registers agent-level tools (llm.*, memory.lookup, research.gather, answer.compose, task.*).
 func New(d Deps, opts Options) *Agent {
 	if opts.Workers <= 0 {

@@ -27,6 +27,35 @@ Each step records URL, action, target, level, reason, result, verification and d
 - **incomplete**: no grounded action is left, or the step budget is exhausted. The model is never allowed to claim completion without evidence. A reserve of 20 s before the task deadline stops a slow model call, so the partial trajectory is still reported.
 - **failed**: the model explicitly judged the objective impossible.
 
+## Adaptive navigation engine (`POST /v1/nav`, tool `browser.nav`)
+
+For targets that a single scroll-and-click cannot reach. It runs a state machine per target:
+OBSERVE → CLASSIFY PAGE → DISCOVER → DETERMINE ACTION → SELECT STRATEGY → EXECUTE → VERIFY → UPDATE → CONTINUE.
+
+- **Observe:** scrollable containers (the document and every nested region, with position, size and boundary), sticky and fixed elements, modal overlays and their buttons, iframes, virtualised lists, loading state, page kind (exercise, question, completion, dialog, content).
+- **Reach:**
+  - A target already in the DOM is scrolled into view, then checked with a hit test at its centre. If a sticky bar or banner covers it, it is centred in its own scroll region.
+  - A target not yet in the DOM is searched for by scrolling the most relevant region in steps of about 80% of its height, with a stability wait and a re-inspection after every step. Progress means the region's scroll position moved or new content appeared.
+  - Hidden targets are revealed through their visible expander (`<details>` summary, `aria-controls` panel).
+  - Modal overlays are dismissed with Escape or a close/reject control, never "Accept".
+  - Same-origin iframes are searched too.
+- **Three consecutive scrolls without progress** trigger a diagnosis and a different strategy, not a repeat:
+  - the region is at its boundary → try the next region;
+  - wheel events are not handled there, or the pointer sits over a fixed element → scroll the region directly (DOM scrolling);
+  - DOM scrolling is ignored → move keyboard focus into the region and press PageDown;
+  - an overlay, iframe or loading state is reported with the diagnosis.
+
+  When every region is at its boundary the target is reported `not_found`, or found visually by OCR on a fresh screenshot as a last resort.
+- **Interact:** methods are tried in order: a locator click, a real mouse click at fresh coordinates checked by hit test, the control's `<label>`, then the keyboard.
+  - A one-shot click probe shows whether a click actually reached the element.
+  - If it did and nothing changed, the engine stops with `unknown` rather than clicking again, so it never presses Next twice.
+  - Toggles are verified by their state, and a box that is already checked is never toggled back.
+  - Disabled controls return `blocked`.
+  - Irreversible labels still need approval.
+- **Advance:** finds the page's own forward control (next, continue, 次へ, التالي; never one that starts a test or exam), clicks it with recovery, and verifies the transition.
+- **Live state:** `GET /api/v1/browser/navigation` and the dashboard's *Navigation engine* panel show the current page, scroll container, scroll position, strategy, target, failed interactions, recovery, last verified transition and task state.
+- **Tests:** `browser-service/test/navigator.test.ts` (real Chromium) runs on `lab/navlab.ts` pages covering document scrolling, nested containers, boundaries, three failed wheel scrolls, lazy and infinite loading, sticky and fixed bars, overlays, hidden targets, virtualised lists, iframes, hidden checkboxes, custom dropdowns, tabs, disabled controls, and question → completion → chapter transitions.
+
 ## Safety
 
 - It never fills password, OTP, token or card fields, and never reads password values. Sign-in is left to you.

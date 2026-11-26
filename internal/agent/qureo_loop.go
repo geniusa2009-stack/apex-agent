@@ -374,8 +374,24 @@ func (a *Agent) qureoObservePage(ctx context.Context, s *qureo.Session) (map[str
 			}
 		}
 	}
+	// The page walk scrolls only the document. An exercise inside a nested scroll region, behind a collapsed panel or
+	// below lazily mounted content is searched for by the adaptive navigation engine, which picks the region that
+	// actually scrolls and changes strategy when scrolling makes no progress.
+	a.qureoSetStep(s, "Searching nested and lazily loaded regions for an exercise editor")
+	if r, err := a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "reach", "target": map[string]any{"css": qureoEditorCSS}, "timeout_ms": 20000.0, "visual": false, "task_state": "qureo: finding exercise"}); err == nil {
+		if o := fmt.Sprint(r["outcome"]); o == "reached" || o == "no_action_needed" {
+			if again, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 20000.0}); err == nil {
+				if pg2, _ := again["page"].(map[string]any); pg2 != nil {
+					return pg2, nil
+				}
+			}
+		}
+	}
 	return pg, nil
 }
+
+// qureoEditorCSS matches the code editors the browser service can operate.
+const qureoEditorCSS = ".ace_editor, .monaco-editor, .CodeMirror, .cm-editor, textarea"
 
 // qureoCompleteGate settles a screen that waits behind a checkbox and follows the button it unblocks. It reports a
 // gate it could not act on and returns false, so the caller can take an enabled route instead of forcing anything.
@@ -458,6 +474,16 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 				return false
 			}
 			return a.qureoWaitForNavigation(ctx, s, before)
+		}
+	}
+	// Nothing forward was rendered where the page walk could see it: let the navigation engine discover a forward
+	// control (including inside nested or lazily loaded regions), click it with recovery, and verify the transition.
+	// Controls that start a test are never taken here.
+	a.qureoSetStep(s, "Searching the page for its forward control (adaptive navigation)")
+	if r, err := a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "advance", "task_state": "qureo: next lesson"}); err == nil && fmt.Sprint(r["outcome"]) == "completed" {
+		if tr, _ := r["transition"].(map[string]any); tr["changed"] == true {
+			a.publish("qureo.session", "", map[string]any{"event": "advanced", "how": "navigation engine", "url_after": tr["to"]})
+			return true
 		}
 	}
 	return false

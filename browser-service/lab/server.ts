@@ -7,6 +7,7 @@ import { files, sites } from './sites.ts';
 import { labState2, siteApis2, sites2 } from './sites2.ts';
 import { heldout } from './heldout.ts';
 import { exercisePages, exerciseApi, exerciseState } from './exercises.ts';
+import { navPages, navState } from './navlab.ts';
 export { labState2 } from './sites2.ts';
 
 const NM = new URL('../node_modules/', import.meta.url).pathname;
@@ -137,6 +138,24 @@ require(['vs/editor/editor.main'], function () {
     if (api2) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(api2(url.searchParams)));
+    }
+    if (url.pathname === '/navlab/api/click' && req.method === 'POST') {
+      navState.clicks.push(url.searchParams.get('n') ?? '');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
+    if (url.pathname === '/navlab/api/state') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(navState));
+    }
+    if (url.pathname === '/navlab/api/reset') {
+      navState.clicks = [];
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
+    if (navPages[url.pathname]) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(navPages[url.pathname]());
     }
     if (url.pathname.startsWith('/course/api/') && (await exerciseApi(url, req, res))) return;
     if (exercisePages[url.pathname]) {

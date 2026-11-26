@@ -110,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/qureo/session/stop", s.qureoStop)
 	mux.HandleFunc("GET /api/v1/qureo/session", s.qureoSession)
 	mux.HandleFunc("GET /api/v1/browser/activity", s.browserActivity)
+	mux.HandleFunc("GET /api/v1/browser/navigation", s.browserNavigation)
 	mux.HandleFunc("GET /api/v1/qureo/doctrine", s.qureoDoctrine)
 	mux.HandleFunc("GET /api/v1/memory/search", s.memorySearch)
 	mux.HandleFunc("GET /api/v1/memory/solutions", s.listSolutions)
@@ -921,6 +922,20 @@ func (s *Server) browserActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.Agent.BrowserActivity(r.Context())
+	if err != nil {
+		writeErr(w, 503, "browser_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
+}
+
+// browserNavigation serves the adaptive navigation engine's live state for the dashboard.
+func (s *Server) browserNavigation(w http.ResponseWriter, r *http.Request) {
+	if s.Agent == nil {
+		writeErr(w, 503, "browser_unavailable", "no agent is running")
+		return
+	}
+	out, err := s.Agent.BrowserNavigation(r.Context())
 	if err != nil {
 		writeErr(w, 503, "browser_unavailable", err.Error())
 		return

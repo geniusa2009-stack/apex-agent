@@ -66,6 +66,7 @@ Task fields:
 - `GET /insights`: failure classes and recovery outcomes, provider success rate by task type.
 - `GET /tools`: registry with `input_schema`, `permission`, `timeout`, `idempotent`.
 - `GET /browser`: browser service status (current URL/title/action/locator strategy/wait condition, recoveries).
+- `GET /browser/navigation`: adaptive navigation engine state: `page`, `page_kind`, `container`, `scroll` (`top`, `height`, `client`), `strategy`, `target`, `failed_interactions`, `recovery`, `outcome`, `last_transition` (`from`, `to`, `how`, `verified`), `task_state`, recent `history` of attempts.
 - `GET /tool-executions?task_id=&limit=`: audit of tool calls (inputs redacted for credential-like keys).
 - `GET /audit?limit=`: user/agent/system actions.
 
@@ -114,6 +115,7 @@ Used by `apexd`. Requests carrying a browser `Origin` header are rejected.
 | `POST /v1/extract` | `{within?: heading, contains?: text}`: visible text of a section, or around a term |
 | `POST /v1/visual` | `{op: ocr}`: on-device OCR boxes of the current viewport (macOS) |
 | `POST /v1/tabs`, `POST /v1/history` | Tab list/switch/close; back/forward |
+| `POST /v1/nav` | Adaptive navigation engine. `{op: inspect\|reach\|interact\|advance\|state, target?: {text,role,name,css,exact}, action?: click\|check\|uncheck\|select\|expand\|tab, value?, timeout_ms?, visual?, approved?}` → `outcome` (`reached`, `no_action_needed`, `completed`, `failed`, `blocked`, `not_found`, `ambiguous`, `unknown`), `attempts`, `diagnoses`, `transition`, `state` |
 | `GET /v1/health`, `GET /v1/metrics` | — |
 
 Error codes: `not_found` 404, `ambiguous` 409 (with `details.candidates`), `approval_required` 409, `credentials_refused` 403, `stale_element` 409, `timeout` 504, `browser_disconnected` / `page_crashed` 503, `stopped` 423, `invalid_url` 422.

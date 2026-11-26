@@ -81,6 +81,7 @@ func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
 			"/api/v1/tools":               map[string]any{"get": op("Tool registry with input schemas and permission levels", false, "200")},
 			"/api/v1/qureo/doctrine":      map[string]any{"get": op("The unified QUREO instruction set the agent follows, each rule with its origin (?lang=ar|en)", false, "200")},
 			"/api/v1/qureo/session":       map[string]any{"get": op("Continuous QUREO session: live step, counters, completed and failed exercises, blocked reason", false, "200")},
+			"/api/v1/browser/navigation":  map[string]any{"get": op("Adaptive navigation engine state: page, page kind, scroll container and position, strategy, target, failed interactions, recovery, last verified transition, recent attempts", false, "200", "503")},
 			"/api/v1/browser/activity":    map[string]any{"get": op("The browser interactions actually performed, newest first: action, target, strategy, result, navigation", false, "200", "503")},
 			"/api/v1/qureo/session/start": map[string]any{"post": op("Start continuous QUREO solving (bounded retries, duration and cycle pause are configurable)", true, "200", "400", "503")},
 			"/api/v1/qureo/session/stop":  map[string]any{"post": op("Stop the running continuous QUREO session at the next safe point", true, "200", "404")},

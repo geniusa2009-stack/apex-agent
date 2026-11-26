@@ -1,0 +1,82 @@
+// Navigation lab: deterministic layouts that defeat naive scrolling/clicking. Used by test/navigator.test.ts.
+// Every page records what was really clicked in navState so tests verify outcomes server-side, not from the agent.
+export const navState = { clicks: [] as string[] };
+
+const page = (title: string, body: string, head = '') =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0;font-family:sans-serif}${head}</style></head><body>${body}
+<script>function hit(n){fetch('/navlab/api/click?n='+encodeURIComponent(n),{method:'POST'});const s=document.getElementById('status');if(s)s.textContent='Clicked: '+n;}</script></body></html>`;
+
+const filler = (n: number, prefix = 'Paragraph') => Array.from({ length: n }, (_, i) => `<p style="height:60px">${prefix} ${i + 1}: filler text for scrolling.</p>`).join('');
+
+export const navPages: Record<string, () => string> = {
+  // 1. normal long document, target at the end
+  '/navlab/long': () => page('Long', `<main><h1>Long page</h1>${filler(60)}<button onclick="hit('long')">Reach me</button><p id="status"></p></main>`),
+
+  // 2. nested container owns the content; the document itself cannot scroll; items mount lazily
+  '/navlab/nested': () =>
+    page('Nested', `<header style="height:80px;background:#eee">App header</header>
+<div id="panel" aria-label="Lesson panel" style="height:calc(100vh - 80px);overflow-y:auto"><main id="list"></main><div id="sentinel" style="height:10px"></div><p id="status"></p></div>
+<script>let n=0;const list=document.getElementById('list');function more(){for(let i=0;i<10;i++){n++;const p=document.createElement('p');p.style.height='70px';p.textContent='Item '+n;list.appendChild(p);}
+if(n===40){const b=document.createElement('button');b.textContent='Open exercise';b.onclick=()=>hit('nested');list.appendChild(b);}}
+more();new IntersectionObserver(e=>{if(e[0].isIntersecting&&n<60)more();},{root:document.getElementById('panel')}).observe(document.getElementById('sentinel'));</script>`, 'html,body{height:100%;overflow:hidden}'),
+
+  // 3. scroll boundary: the target does not exist anywhere
+  '/navlab/boundary': () => page('Boundary', `<main><h1>Short page</h1>${filler(25)}<p>End of page.</p></main>`),
+
+  // 4. wheel trap: the container swallows wheel events, so wheel scrolling fails three times; content mounts lazily
+  '/navlab/wheel-trap': () =>
+    page('Wheel trap', `<h1 style="height:60px;margin:0">Reader</h1>
+<div id="reader" aria-label="Reader" style="height:calc(100vh - 60px);overflow-y:auto"><div id="body"></div><p id="status"></p></div>
+<script>const r=document.getElementById('reader');r.addEventListener('wheel',e=>e.preventDefault(),{passive:false});
+const body=document.getElementById('body');let n=0;function more(){for(let i=0;i<15;i++){n++;const p=document.createElement('p');p.style.height='60px';p.textContent='Line '+n;body.appendChild(p);}
+if(n===45){const b=document.createElement('button');b.textContent='Finish reading';b.onclick=()=>hit('wheel-trap');body.appendChild(b);}}
+more();r.addEventListener('scroll',()=>{if(r.scrollTop+r.clientHeight>r.scrollHeight-200&&n<60)more();});</script>`, 'html,body{height:100%;overflow:hidden}'),
+
+  // 5. sticky header + fixed footer banner covering the target at load
+  '/navlab/sticky': () =>
+    page('Sticky', `<header style="position:sticky;top:0;height:120px;background:#333;color:#fff;z-index:5">Sticky header</header>
+<main>${filler(6)}<button id="t" style="position:absolute;left:40px;top:calc(100vh - 110px)" onclick="hit('sticky')">Covered action</button>${filler(20)}<p id="status"></p></main>
+<div style="position:fixed;bottom:0;left:0;right:0;height:180px;background:rgba(20,20,20,.95);color:#fff;z-index:9">Promo banner (fixed)</div>`),
+
+  // 6. modal overlay blocking the page
+  '/navlab/overlay': () =>
+    page('Overlay', `<main><h1>Behind the modal</h1>${filler(4)}<button onclick="hit('overlay')">Behind button</button><p id="status"></p></main>
+<div id="m" role="dialog" aria-modal="true" aria-label="Cookie choices" style="position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:center;justify-content:center">
+<div style="background:#fff;padding:20px"><p>We use cookies.</p><button onclick="hit('accept-cookies');document.getElementById('m').remove()">Accept all</button> <button onclick="document.getElementById('m').remove()">Reject non-essential</button></div></div>`),
+
+  // 7. hidden target: inside a closed <details> and inside an aria-controlled collapsed panel
+  '/navlab/hidden': () =>
+    page('Hidden', `<main><h1>Settings</h1><details><summary>More options</summary><button onclick="hit('details')">Hidden action</button></details>
+<button aria-expanded="false" aria-controls="adv" onclick="const p=document.getElementById('adv');const o=p.hidden;p.hidden=!o;this.setAttribute('aria-expanded',String(o))">Advanced</button>
+<div id="adv" hidden><button onclick="hit('panel')">Panel action</button></div><p id="status"></p></main>`),
+
+  // 8. virtualised list: only visible rows exist in the DOM
+  '/navlab/virtual': () =>
+    page('Virtual', `<h1 style="margin:0;height:50px">Records</h1><div id="vl" role="list" aria-label="Records" aria-rowcount="1000" style="height:400px;overflow-y:auto;position:relative"><div id="spacer" style="height:30000px"></div></div><p id="status"></p>
+<script>const vl=document.getElementById('vl'),sp=document.getElementById('spacer');function render(){const first=Math.floor(vl.scrollTop/30),last=Math.min(999,first+16);
+vl.querySelectorAll('.row').forEach(r=>r.remove());for(let i=first;i<=last;i++){const d=document.createElement('div');d.className='row';d.setAttribute('role','listitem');d.style.cssText='position:absolute;height:30px;top:'+(i*30)+'px';
+const b=document.createElement('button');b.textContent='Record '+i;b.onclick=()=>hit('row-'+i);d.appendChild(b);vl.appendChild(d);}}render();vl.addEventListener('scroll',render);</script>`),
+
+  // 9. same-origin iframe with a long document inside
+  '/navlab/iframe': () => page('Iframe', `<main><h1>Embedded lesson</h1><iframe src="/navlab/iframe-inner" style="width:600px;height:300px" title="Lesson frame"></iframe><p id="status"></p></main>`),
+  '/navlab/iframe-inner': () => page('Inner', `${filler(40, 'Inner')}<button onclick="parent.hit('iframe')">Inside frame</button>`),
+
+  // 10. alternative interaction methods: a visually hidden checkbox (only its label is clickable) and a custom dropdown
+  '/navlab/controls': () =>
+    page('Controls', `<main><h1>Controls</h1>
+<label id="agree-label" style="display:inline-block;padding:8px;border:1px solid #999"><input type="checkbox" id="agree" style="position:absolute;opacity:0;width:0;height:0" onchange="hit('agree:'+this.checked)"> I have read the lesson</label>
+<div><button aria-haspopup="listbox" onclick="document.getElementById('lb').hidden=false">Choose level</button><ul id="lb" role="listbox" hidden>
+<li role="option" tabindex="0" onclick="hit('level:Beginner');this.parentNode.hidden=true">Beginner</li><li role="option" tabindex="0" onclick="hit('level:Advanced');this.parentNode.hidden=true">Advanced</li></ul></div>
+<div role="tablist"><button role="tab" aria-selected="true" onclick="sel(this)">Read</button><button role="tab" aria-selected="false" onclick="sel(this)">Practice</button></div>
+<button disabled>Locked chapter</button><p id="status"></p></main>
+<script>function sel(t){document.querySelectorAll('[role=tab]').forEach(x=>x.setAttribute('aria-selected',String(x===t)));hit('tab:'+t.textContent);}</script>`),
+
+  // 11. multi-step lesson: questions → completion screen → next chapter; Next sits at the bottom of a nested panel
+  ...Object.fromEntries([1, 2, 3].map((q) => [`/navlab/lesson/q${q}`, () =>
+    page(`Question ${q}`, `<div id="panel" aria-label="Question panel" style="height:100vh;overflow-y:auto"><main><h1>Question ${q} of 3</h1>${filler(25, 'Step')}
+<a href="${q < 3 ? `/navlab/lesson/q${q + 1}` : '/navlab/lesson/done'}" onclick="hit('next-${q}')">Next</a></main></div>`, 'html,body{height:100%;overflow:hidden}')])),
+  '/navlab/lesson/done': () => page('Lesson complete', `<main><h1>Lesson complete!</h1><p>Congratulations, you finished this lesson.</p>${filler(12)}<a href="/navlab/chapter/2" onclick="hit('next-chapter')">Continue</a></main>`),
+  // a chapter end whose only way on is a graded test: advance must not take it
+  '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
+  '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),
+};

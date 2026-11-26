@@ -1,7 +1,7 @@
 // Phase-2 dashboard panels: task insight, autopilot trajectory, providers control, resources, insights, memory, history, logs.
 import { useCallback, useEffect, useState } from 'react';
-import { api, getBrowserActivity, getQureoSession, startQureoSession, stopQureoSession } from './api.ts';
-import type { ApexEvent, BrowserActivity, QureoSession, Task } from './api.ts';
+import { api, getBrowserActivity, getBrowserNavigation, getQureoSession, startQureoSession, stopQureoSession } from './api.ts';
+import type { ApexEvent, BrowserActivity, NavState, QureoSession, Task } from './api.ts';
 import { clock, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 
@@ -383,6 +383,48 @@ export function QureoSessionPanel({ lang }: { lang: Lang }) {
             ))}
           </ul>
         </>
+      )}
+    </>
+  );
+}
+
+// NavigationPanel shows the adaptive navigation engine as it works: which region it scrolls, how far, with which
+// strategy, how many interactions failed, the recovery it chose and the last page transition it verified.
+export function NavigationPanel({ lang }: { lang: Lang }) {
+  const [st, setSt] = useState<NavState | undefined>(undefined);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    const load = () => getBrowserNavigation().then((r) => { setSt(r.state); setErr(''); }).catch((e) => setErr(String(e.message ?? e)));
+    load();
+    const id = setInterval(load, 1500);
+    return () => clearInterval(id);
+  }, []);
+  const pct = st?.scroll && st.scroll.height > st.scroll.client ? Math.round((100 * st.scroll.top) / (st.scroll.height - st.scroll.client)) : null;
+  return (
+    <>
+      <h2>{t(lang, 'navEngine')} {st && <span className={`badge ${st.outcome === 'completed' || st.outcome === 'reached' ? 'okc' : st.outcome && st.outcome !== 'no_action_needed' ? 'badc' : 'muted'}`}>{st.outcome || st.phase}</span>}</h2>
+      {err && <p className="muted small">{err}</p>}
+      <dl className="kv">
+        <dt>{t(lang, 'navPage')}</dt><dd className="small wrap" dir="ltr">{st?.page || '—'}{st?.page_kind ? ` · ${st.page_kind}` : ''}</dd>
+        <dt>{t(lang, 'navContainer')}</dt><dd dir="ltr">{st?.container || '—'}</dd>
+        <dt>{t(lang, 'navScroll')}</dt><dd dir="ltr">{st?.scroll ? `${st.scroll.top} / ${st.scroll.height - st.scroll.client}px${pct !== null ? ` (${pct}%)` : ''}` : '—'}</dd>
+        <dt>{t(lang, 'navStrategy')}</dt><dd dir="ltr">{st?.strategy || '—'}</dd>
+        <dt>{t(lang, 'navTarget')}</dt><dd dir="auto">{st?.target || '—'}</dd>
+        <dt>{t(lang, 'navFailed')}</dt><dd className={st?.failed_interactions ? 'badc' : ''}>{st?.failed_interactions ?? 0}</dd>
+        <dt>{t(lang, 'navRecovery')}</dt><dd className="wrap" dir="auto">{st?.recovery || '—'}</dd>
+        <dt>{t(lang, 'navTransition')}</dt>
+        <dd className="small wrap" dir="ltr">{st?.last_transition ? `${st.last_transition.how} → ${st.last_transition.to}${st.last_transition.verified ? ' ✓' : ''}` : '—'}</dd>
+        <dt>{t(lang, 'navTaskState')}</dt><dd>{st?.task_state || '—'}</dd>
+      </dl>
+      {st && st.history.length > 0 && (
+        <ul className="timeline">
+          {st.history.slice(-6).reverse().map((a) => (
+            <li key={`${a.step}-${a.ms}`} className={a.diagnosis ? 'k-error' : a.moved === false ? 'muted' : 'k-ok'}>
+              <span className="stage">{a.strategy}</span> <span className="muted small" dir="ltr">{a.container ?? ''}</span>
+              <div className="muted small" dir="auto">{a.detail}{a.diagnosis ? ` · ${a.diagnosis}` : ''}</div>
+            </li>
+          ))}
+        </ul>
       )}
     </>
   );
