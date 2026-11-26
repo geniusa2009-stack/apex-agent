@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, connectEvents } from './api.ts';
 import type { ApexEvent, Task } from './api.ts';
-import { t } from './i18n.ts';
+import { clock, stateName, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 import { Markdown } from './md.tsx';
-import { InsightsPanel, LiveLog, ProvidersPanel, ResourcesPanel, SemanticSearch, TaskInsight } from './panels.tsx';
+import { ActivityLine, InsightsPanel, LiveLog, ProvidersPanel, ResourcesPanel, SemanticSearch, TaskInsight, WorkspacePanel } from './panels.tsx';
 
 const STATUS_ICON: Record<string, string> = {
   pending: '○', in_progress: '◐', succeeded: '●', failed: '✕', skipped: '–', awaiting_approval: '⏸', unknown_outcome: '?',
@@ -41,8 +41,9 @@ export default function App() {
   const [resources] = usePoll<any>('/resources', 10000);
   const [insights] = usePoll<any>('/insights', 20000);
   const [metrics] = usePoll<any>('/metrics', 15000);
-  const [execs, reloadExecs] = usePoll<any>(`/tool-executions?limit=40${selected ? `&task_id=${selected}` : ''}`, 6000, [selected]);
-  const [solutions, reloadSolutions] = usePoll<any>('/memory/solutions?limit=15', 8000);
+  // While the WebSocket is up, events trigger these refreshes; polling is only a slow safety net.
+  const [execs, reloadExecs] = usePoll<any>(`/tool-executions?limit=40${selected ? `&task_id=${selected}` : ''}`, wsUp ? 30000 : 6000, [selected]);
+  const [solutions, reloadSolutions] = usePoll<any>('/memory/solutions?limit=15', wsUp ? 60000 : 8000);
   const selectedRef = useRef<string | undefined>(undefined);
   selectedRef.current = selected;
 
@@ -67,19 +68,30 @@ export default function App() {
 
   // Live updates: refresh what the event touches (debounced per animation frame).
   useEffect(() => {
-    let pending = false;
+    // Coalesce events per animation frame, but never drop what they touch (a later event in the same frame
+    // — e.g. task.completed right after task.activity — must still trigger its refresh).
+    let pending: Set<string> | undefined;
     return connectEvents(
       (ev) => {
         setFeed((f) => [ev, ...f].slice(0, 150));
-        if (pending) return;
-        pending = true;
+        const first = !pending;
+        pending ??= new Set();
+        if (ev.type.startsWith('task.')) pending.add('tasks');
+        if (ev.task_id && ev.task_id === selectedRef.current) pending.add('task:' + ev.task_id);
+        if (ev.type.startsWith('tool.')) pending.add('execs');
+        if (ev.type === 'memory.stored') pending.add('solutions');
+        if (ev.type.startsWith('global.')) pending.add('health');
+        if (!first) return;
         requestAnimationFrame(() => {
-          pending = false;
-          if (ev.type.startsWith('task.')) loadTasks();
-          if (ev.task_id && ev.task_id === selectedRef.current) loadTask(ev.task_id);
-          if (ev.type.startsWith('tool.')) reloadExecs();
-          if (ev.type === 'memory.stored') reloadSolutions();
-          if (ev.type.startsWith('global.')) reloadHealth();
+          const todo = pending ?? new Set<string>();
+          pending = undefined;
+          for (const k of todo) {
+            if (k === 'tasks') loadTasks();
+            else if (k.startsWith('task:')) loadTask(k.slice(5));
+            else if (k === 'execs') reloadExecs();
+            else if (k === 'solutions') reloadSolutions();
+            else if (k === 'health') reloadHealth();
+          }
         });
       },
       setWsUp,
@@ -190,7 +202,7 @@ export default function App() {
               <div key={tk.id} className={`turn ${tk.id === selected ? 'sel' : ''}`} onClick={() => setSelected(tk.id)}>
                 <div className="user" dir="auto">{tk.goal}</div>
                 <div className="agent" dir="auto">
-                  <span className={`state s-${tk.state}`}>{tk.state}</span>
+                  <span className={`state s-${tk.display_state ?? tk.state}`}>{stateName(lang, tk.display_state ?? tk.state)}</span>
                   {tk.result ? <Markdown text={tk.result} /> : <em className="muted">{tk.state_reason || '…'}</em>}
                 </div>
               </div>
@@ -208,11 +220,12 @@ export default function App() {
           {!task ? <p className="muted">{t(lang, 'noTask')}</p> : (
             <>
               <div className="taskhead">
-                <span className={`state s-${task.state}`}>{task.state}</span>
+                <span className={`state s-${task.display_state ?? task.state}`}>{stateName(lang, task.display_state ?? task.state)}</span>
                 <code>{task.id}</code>
                 <span className="muted">{task.intent}</span>
               </div>
               {task.state_reason && <p className="reason" dir="auto">{task.state_reason}</p>}
+              <ActivityLine lang={lang} task={task} />
               <TaskInsight lang={lang} task={task} feed={feed} />
               {awaiting && <div className="approval">⚠️ {t(lang, 'awaiting')}: {task.state_reason.replace('awaiting approval: ', '')}</div>}
               <div className="controls">
@@ -241,6 +254,7 @@ export default function App() {
               {llm.length > 0 && (
                 <p className="small">{t(lang, 'provider')}: {llm.map((u) => `${u.provider}/${u.model} (${Math.round(u.latency_ms)}ms)`).join(', ')}</p>
               )}
+              <WorkspacePanel lang={lang} task={task} onError={setError} />
               <h3>{t(lang, 'evidence')}</h3>
               <ul className="timeline">
                 {(task.observations ?? []).slice(-40).map((o) => (
@@ -284,7 +298,7 @@ export default function App() {
               {(execs?.executions ?? []).map((x: any) => (
                 <tr key={x.id} title={x.error}>
                   <td>{x.ok ? '✓' : '✕'}</td><td><code>{x.tool}</code></td><td className="num">{Math.round(x.duration_ms)} ms</td>
-                  <td className="muted small">{new Date(x.created_at).toLocaleTimeString()}</td>
+                  <td className="muted small">{clock(x.created_at)}</td>
                 </tr>
               ))}
             </tbody>

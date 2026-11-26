@@ -76,3 +76,16 @@ table.dense td { padding: 2px 4px; }
 .sols .actions { margin-inline-start: auto; display: flex; gap: 4px; }
 .badge { font-size: 11px; border: 1px solid currentColor; border-radius: 999px; padding: 0 6px; }
 .feed { max-height: 180px; }
+.s-waiting, .s-retrying { color: var(--warn); }
+.activity { border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); padding: 6px 10px; border-radius: 6px; margin: 6px 0; font-size: 13px; }
+.activity.ph-waiting { border-inline-start-color: var(--warn); }
+.activity.ph-retrying { border-inline-start-color: var(--bad); }
+.changeset { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0; }
+.changeset .row { display: flex; gap: 8px; align-items: center; }
+.changeset summary { cursor: pointer; font-size: 13px; }
+pre.diff { font-size: 12px; overflow-x: auto; max-height: 320px; margin: 4px 0; padding: 6px; background: var(--bg2, rgba(127,127,127,.06)); text-align: left; }
+pre.diff .add { color: var(--ok); } pre.diff .del { color: var(--bad); } pre.diff .hunk { color: var(--accent); }
+/* The sticky chat owns its whole column so it can never slide over another card while scrolling. */
+.grid > .chat { grid-column: 1; grid-row: 1 / span 2; }
+@media (max-width: 1200px) { .grid > .chat { grid-row: 1 / span 4; } }
+@media (max-width: 760px) { .grid > .chat { grid-row: auto; position: static; max-height: none; } }

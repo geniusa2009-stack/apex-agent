@@ -49,7 +49,27 @@ const dict = {
   enable: { en: 'Enable', ar: 'تفعيل' },
   disable: { en: 'Disable', ar: 'تعطيل' },
   failures: { en: 'Recovery', ar: 'الاستعادة' },
+  waitingOn: { en: 'Waiting on', ar: 'بانتظار' },
+  retrying: { en: 'Retrying', ar: 'إعادة المحاولة' },
+  runningStage: { en: 'Running', ar: 'قيد التنفيذ' },
+  attempt: { en: 'attempt', ar: 'محاولة' },
+  workspace: { en: 'Workspace changes', ar: 'تغييرات مساحة العمل' },
+  rollback: { en: 'Roll back', ar: 'تراجع' },
+  rolledBack: { en: 'Rolled back', ar: 'تم التراجع' },
+  confirmRollback: { en: 'Restore the files changed by this change set?', ar: 'استعادة الملفات التي غيّرتها هذه المجموعة؟' },
+  deadline: { en: 'deadline', ar: 'المهلة' },
 } as const;
 
 export type Key = keyof typeof dict;
 export const t = (lang: Lang, k: Key) => dict[k][lang];
+
+const stateNames: Record<string, { en: string; ar: string }> = {
+  queued: { en: 'queued', ar: 'في الانتظار' }, running: { en: 'running', ar: 'قيد التنفيذ' }, waiting: { en: 'waiting', ar: 'بانتظار' },
+  retrying: { en: 'retrying', ar: 'إعادة المحاولة' }, paused: { en: 'paused', ar: 'متوقفة مؤقتاً' }, resuming: { en: 'resuming', ar: 'تستأنف' },
+  completed: { en: 'completed', ar: 'مكتملة' }, failed: { en: 'failed', ar: 'فشلت' }, cancelled: { en: 'cancelled', ar: 'ملغاة' },
+};
+export const stateName = (lang: Lang, s: string) => stateNames[s]?.[lang] ?? s;
+
+// Times follow the UI language, not the OS locale (an Arabic OS must not put Arabic AM/PM markers into the English UI).
+export const clock = (d: string | number | Date) =>
+  new Date(d).toLocaleTimeString(document.documentElement.lang === 'ar' ? 'ar-EG' : 'en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });

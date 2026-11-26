@@ -1,8 +1,8 @@
 // Phase-2 dashboard panels: task insight, autopilot trajectory, providers control, resources, insights, memory, history, logs.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from './api.ts';
 import type { ApexEvent, Task } from './api.ts';
-import { t } from './i18n.ts';
+import { clock, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 
 const fmtDur = (ms: number) => (ms < 60000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
@@ -27,7 +27,7 @@ export function TaskInsight({ lang, task, feed }: { lang: Lang; task: Task; feed
         <dt>{t(lang, 'plan')}</dt><dd>{cp.plan?.strategy ?? '—'}</dd>
         <dt>step</dt><dd>{steps[cur] ? `${cur + 1}/${steps.length} ${steps[cur].tool} — ${states[cur]?.status ?? ''}` : `${steps.length}/${steps.length}`}</dd>
         <dt>{t(lang, 'provider')}</dt><dd>{lastLLM ? `${lastLLM.provider} / ${lastLLM.model}` : '—'}</dd>
-        <dt>{t(lang, 'duration')}</dt><dd>{fmtDur(dur)}{hb !== null && !task.completed_at ? ` · heartbeat ${hb}s ago` : ''}{task.deadline_at ? ` · deadline ${new Date(task.deadline_at).toLocaleTimeString()}` : ''}</dd>
+        <dt>{t(lang, 'duration')}</dt><dd>{fmtDur(dur)}{hb !== null && !task.completed_at ? ` · heartbeat ${hb}s ago` : ''}{task.deadline_at ? ` · deadline ${clock(task.deadline_at)}` : ''}</dd>
         {cp.understanding?.normalized && (<><dt>normalized</dt><dd className="small">{cp.understanding.normalized}</dd></>)}
         {cp.repairs > 0 && (<><dt>repairs</dt><dd>{cp.repairs}</dd></>)}
       </dl>
@@ -155,10 +155,89 @@ export function LiveLog({ feed }: { feed: ApexEvent[] }) {
     <ul className="timeline feed">
       {feed.slice(0, 40).map((e, i) => (
         <li key={i} className={e.type === 'task.failure' ? 'k-recovery' : e.type.includes('error') ? 'k-error' : ''}>
-          <span className="stage">{new Date(e.at).toLocaleTimeString()}</span> <span className="stage">{e.type}</span>{' '}
+          <span className="stage">{clock(e.at)}</span> <span className="stage">{e.type}</span>{' '}
           <span dir="auto">{e.data?.summary ?? (e.type === 'autopilot.step' ? `${e.data?.level} ${e.data?.action} ${e.data?.target ?? ''} → ${e.data?.result}` : e.data?.tool ?? e.data?.state ?? e.data?.class ?? '')}</span>
         </li>
       ))}
     </ul>
+  );
+}
+
+// Live activity of a running task: what it is doing and what it is waiting on (model/provider, retry), with elapsed time.
+// The elapsed counter ticks locally once a second; it makes no network requests.
+export function ActivityLine({ lang, task }: { lang: Lang; task: Task }) {
+  const a = task.activity;
+  const live = a && !['completed', 'failed', 'cancelled'].includes(task.state);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [live]);
+  if (!live || !a) return null;
+  const secs = Math.max(0, Math.round((now - new Date(a.since).getTime()) / 1000));
+  const who = a.provider ? `${a.provider}${a.model ? '/' + a.model : ''}` : a.tool ?? '';
+  const label = a.phase === 'waiting' ? t(lang, 'waitingOn') : a.phase === 'retrying' ? t(lang, 'retrying') : t(lang, 'runningStage');
+  return (
+    <div className={`activity ph-${a.phase}`} role="status" dir="auto">
+      <strong>{label}</strong> {who && <code>{who}</code>}
+      {a.attempt ? <span className="muted"> · {t(lang, 'attempt')} {a.attempt}</span> : null}
+      {a.stage && <span className="muted"> · {a.stage}</span>}
+      {a.tool && a.provider && <span className="muted"> · {a.tool}</span>}
+      <span className="muted"> · {secs}s</span>
+      {a.detail && <div className="small muted">{a.detail}</div>}
+    </div>
+  );
+}
+
+// Multi-file workspace engineering: changed files, unified diffs (from the preview step) and rollback.
+export function WorkspacePanel({ lang, task, onError }: { lang: Lang; task: Task; onError: (m: string) => void }) {
+  const cp = task.checkpoint ?? {};
+  const steps: any[] = cp.plan?.steps ?? [];
+  const states: any[] = cp.states ?? [];
+  const [done, setDone] = useState<Record<string, boolean>>({});
+  const sets: { id: string; applied: boolean; changes: any[] }[] = [];
+  const byId: Record<string, { id: string; applied: boolean; changes: any[] }> = {};
+  steps.forEach((s, i) => {
+    const o = states[i]?.output;
+    if (!o?.changeset_id) return;
+    const id = String(o.changeset_id);
+    if (!byId[id]) sets.push((byId[id] = { id, applied: false, changes: [] }));
+    if (s.tool === 'workspace.preview') byId[id].changes = o.changes ?? [];
+    if (s.tool === 'workspace.apply' && o.applied) byId[id].applied = true;
+  });
+  if (sets.length === 0) return null;
+  const rollback = async (id: string) => {
+    if (!confirm(t(lang, 'confirmRollback'))) return;
+    try {
+      await api(`/workspace/rollback/${encodeURIComponent(id)}`, { method: 'POST' });
+      setDone((d) => ({ ...d, [id]: true }));
+    } catch (e: any) {
+      onError(e.message);
+    }
+  };
+  return (
+    <>
+      <h3>{t(lang, 'workspace')}</h3>
+      {sets.map((cs) => (
+        <div key={cs.id} className="changeset">
+          <div className="row">
+            <code>{cs.id}</code>
+            <span className="muted small">{cs.applied ? 'applied' : 'preview only'}</span>
+            <span className="spacer" />
+            {cs.applied && (done[cs.id] ? <span className="okc small">{t(lang, 'rolledBack')}</span> :
+              <button className="ghost small" onClick={() => rollback(cs.id)}>{t(lang, 'rollback')}</button>)}
+          </div>
+          {cs.changes.map((f) => (
+            <details key={f.path}>
+              <summary><code dir="ltr">{f.path}</code> <span className="muted small">{f.op} +{f.added} −{f.removed}</span></summary>
+              <pre className="diff" dir="ltr">{(f.diff ?? '').split('\n').map((l: string, i: number) => (
+                <span key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'add' : l.startsWith('-') && !l.startsWith('---') ? 'del' : l.startsWith('@@') ? 'hunk' : ''}>{l + '\n'}</span>
+              ))}</pre>
+            </details>
+          ))}
+        </div>
+      ))}
+    </>
   );
 }

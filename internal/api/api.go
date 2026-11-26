@@ -379,10 +379,11 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "db_error", err.Error())
 		return
 	}
-	if ts == nil {
-		ts = []*memory.Task{}
+	views := make([]*TaskView, 0, len(ts))
+	for _, t := range ts {
+		views = append(views, s.view(r.Context(), t, false))
 	}
-	writeJSON(w, 200, map[string]any{"tasks": ts})
+	writeJSON(w, 200, map[string]any{"tasks": views})
 }
 
 func validState(s string) bool {

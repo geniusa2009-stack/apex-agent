@@ -5,7 +5,9 @@ export type Task = {
   result: string; result_meta: Record<string, any>; checkpoint: Record<string, any>;
   created_at: string; updated_at: string; completed_at?: string; heartbeat_at?: string; deadline_at?: string;
   steps?: Step[]; observations?: Observation[];
+  display_state?: string; activity?: Activity;
 };
+export type Activity = { phase: string; stage?: string; tool?: string; provider?: string; model?: string; attempt?: number; detail?: string; since: string };
 export type Step = { id: string; seq: number; tool: string; purpose: string; status: string; attempts: number; error: string; verification: any; args: any };
 export type Observation = { id: number; stage: string; kind: string; summary: string; created_at: string; step_id?: string };
 export type ApexEvent = { type: string; task_id?: string; data?: Record<string, any>; at: string };
