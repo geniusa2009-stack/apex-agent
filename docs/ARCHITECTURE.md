@@ -122,6 +122,37 @@ Python validation is `ast.parse` + `compile` (never executes) and flags risky ca
 - Users can inspect, correct (`invalidated`, `notes`, `reusable`) and delete via the API and dashboard.
 - `learning_progress` is self-reported and kept separate: automated success is never counted as human mastery.
 
+## Liveness (Phase 2.1)
+- **Model calls**:
+  - Each router attempt has its own deadline (`min(APEX_LLM_CALL_TIMEOUT, provider timeout)`).
+  - Ollama streams, with first-token and inter-token stall timers.
+  - An `Observer` callback publishes `calling`/`streaming`/`retry_wait` phases.
+- **Steps**:
+  - `stageAct` runs each tool under a cancellable step context.
+  - A per-task watchdog cancels a step with cause `ErrStalled` when no progress (events/heartbeats) arrives within `APEX_STEP_STALL_TIMEOUT`.
+  - The stall is classified `step_stalled` and retried as transient, within the retry budget.
+- **Tasks**:
+  - `deadline_at` and a heartbeat are written to SQLite.
+  - At the deadline a task fails with `deadline_exceeded`.
+  - On restart, tasks interrupted more than 3 times are failed ("not resumed") instead of being resurrected forever.
+- **Activity**:
+  - `Agent.Activity(id)` gives phase, stage, tool, provider, model, attempt and since.
+  - The API turns this into `display_state` (`waiting`/`retrying`), and the `task.activity` event streams it.
+- **Resources**: low disk holds new work (`hold: low disk`, `APEX_MIN_FREE_DISK_MB`); a global pause or resume uses the same hold mechanism.
+- **Tests**: `internal/providers/liveness_test.go` (stall, incomplete stream, Ollama down, never-responding provider with fallback, caller cancellation) and `tests/liveness_test.go` (never-returning call terminates without goroutine leaks while independent tasks continue; watchdog; no resurrection).
+
+## Workspace engineering (`internal/workspace`)
+- `Manager` provides:
+  - `Inspect` (languages, frameworks, manifests, commands, git status);
+  - `Relevant` (file retrieval within a budget);
+  - `ParseEdits` (SEARCH/REPLACE format);
+  - `Preview` (path validation, exactly-one-match, LCS unified diffs);
+  - `Apply` (hash conflict check, backups plus `manifest.json`, atomic writes);
+  - `Rollback`.
+- Project tests run through `python/apex_exec/project.py` on a sandboxed copy, with whitelisted programs only.
+- The repair loop in `agent/loop.go`: preview error → `llm.project_edit` with the edit error. Test failure → `llm.project_edit` with the real test output and the previous diff, then preview → apply → test again.
+- Details: [WORKSPACE.md](WORKSPACE.md).
+
 ## Security summary
 - API: localhost bind, optional bearer token, Origin allow-list, JSON-only mutating requests (CSRF hardening), 2 MiB body cap, unknown JSON fields rejected.
 - Logs: `RedactingHandler` masks configured key values and secret-looking patterns.

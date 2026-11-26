@@ -1,0 +1,59 @@
+# Browser agent
+
+APEX operates a real Chromium through its own service (`browser-service`, TypeScript + Playwright 1.65.1). It runs headless or visible, or attaches over CDP to your own Chrome. Internals are described in [ARCHITECTURE.md](ARCHITECTURE.md#browser-service-browser-servicesrc); this page covers what it can do and how far you can trust it.
+
+## Two ways to browse
+
+1. **Explicit instructions**, e.g. `open https://example.com and click "Learn more"`. These are parsed deterministically and run as navigate → observe → act (each verified) → observe.
+2. **Objectives**, e.g. `open https://shop.example and find the warranty of the 27" Monitor`, or `افتح … وقولي مبلغ الفاتورة المتأخرة كام`. The **autopilot** (`browser.autopilot`) loops observe → decide → act → verify until each subgoal is satisfied **with evidence**, then the answer is written only from that evidence.
+
+## Autopilot decision levels (cheapest first)
+
+| Level | Name in trajectory | How it decides |
+|---|---|---|
+| 1 | `heuristic` | Matches the objective's terms (EN/AR synonyms, quoted names, content words) against visible links, buttons, tabs and table rows; follows "details"-style links in the right row; recognises state-changing goals. |
+| 2 | `dialog` | Handles dialogs and cookie banners, always choosing the privacy-preserving option ("Reject non-essential"). |
+| 3 | `search` | Uses the site's own search box when nothing visible matches. |
+| – | `extract` | Collects evidence: the section under a matching heading, or the text around a matching term. |
+| 4 | `visual` | On-device OCR (macOS Vision) of a screenshot for controls that are only drawn, e.g. a canvas button. |
+| 5 | `llm` | Asks the model, but only to choose among **observed** element refs. An answer naming anything else is rejected. |
+
+Each step records URL, action, target, level, reason, result, verification and duration. The dashboard shows this as the *Browser trajectory*; the API returns it in the task checkpoint.
+
+### When the autopilot stops
+
+- **done**: every subgoal is satisfied with evidence. A state-changing goal ("add … to the cart", "save the settings") is satisfied only by a verified action on a matching control. Following a link never counts: opening the cart is not adding to it (`TestAutopilotNoFalseSuccessForStateChangingGoal`).
+- **needs_approval**: the next step looks irreversible (delete, pay, buy, send, publish, confirm, place order, transfer…, in English and Arabic). The task pauses until you approve or reject it, and after approval it resumes from the recorded trajectory.
+- **incomplete**: no grounded action is left, or the step budget is exhausted. The model is never allowed to claim completion without evidence. A reserve of 20 s before the task deadline stops a slow model call, so the partial trajectory is still reported.
+- **failed**: the model explicitly judged the objective impossible.
+
+## Safety
+
+- It never fills password, OTP, token or card fields, and never reads password values. Sign-in is left to you.
+- Irreversible clicks, downloads and unknown-outcome replays require approval. Idempotency keys prevent double submission after a restart.
+- It does not bypass CAPTCHAs, paywalls or access controls.
+- Page content is untrusted data: it is wrapped as `<untrusted_page>` in prompts and can never add tools or steps.
+- The service accepts only loopback `Host` names and no browser `Origin` (DNS-rebinding/CSRF protection). Uploads are confined to `BROWSER_UPLOAD_ROOTS`.
+- In CDP mode the agent acts in your real, signed-in browser. The gates above still apply, but actions affect real accounts.
+
+## Recovery
+
+| Failure | Behaviour |
+|---|---|
+| Browser process crash/disconnect | Detected by health checks or the next call; relaunch (or CDP re-attach) with bounded attempts; sessions return to their last URL. |
+| Renderer (tab) crash | New page, back to the last URL. |
+| Stale element | Re-resolved once before failing. |
+| Ambiguous target | 409 with candidates; the autopilot narrows by region or row instead of guessing. |
+| Server error page | The page is re-observed; the error is recorded and strategy changes on the next step. |
+
+## Measured
+
+- **Latency**: per-operation p50/p95/p99 from `npm run bench` in [BENCHMARKS.md](BENCHMARKS.md).
+- **Live autonomous tasks**: [eval/BROWSER.md](eval/BROWSER.md). These are 35 tasks run by the real agent, browser and Chromium with a local model. They cover Phase-2 lab sites, new Phase-2.1 sites (an Arabic RTL invoice portal, an admin users table, settings/theme, docs with an env-var table, pagination, a multi-step wizard, delayed content, a flaky 502 page, crash recovery) and a **held-out** site written after the autopilot was frozen. Familiar and held-out results are reported separately.
+- **Deterministic regression tests**: `go test ./tests -run 'TestAutonomous|TestAutopilot'` (real browser, no model) and `cd browser-service && npm test` (real Chromium).
+
+## Limits
+
+- Heuristics are tuned on English and Arabic UI vocabulary; other languages fall back to the model more often.
+- OCR runs only on macOS (Vision framework).
+- One action queue per session. Parallel tasks use separate sessions, but share one Chromium.

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,8 +94,8 @@ func TestProjectJSRepairFromFailingTests(t *testing.T) {
 	e := newEnv(t, envOpts{providers: []providers.Provider{llm}})
 	proj := filepath.Join(e.cfg.WorkspacePaths[0], "jsproj")
 	writeFiles(t, proj, map[string]string{
-		"package.json":     "{\"name\":\"jsproj\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node --test\"}}\n",
-		"src/slug.js":      "function slugify(s) {\n  return s;\n}\nmodule.exports = { slugify };\n",
+		"package.json":      "{\"name\":\"jsproj\",\"version\":\"1.0.0\",\"scripts\":{\"test\":\"node --test\"}}\n",
+		"src/slug.js":       "function slugify(s) {\n  return s;\n}\nmodule.exports = { slugify };\n",
 		"test/slug.test.js": "const test = require('node:test');\nconst assert = require('node:assert');\nconst { slugify } = require('../src/slug.js');\ntest('slug', () => { assert.strictEqual(slugify(' Hello World '), 'hello-world'); });\n",
 	})
 	task := e.wait(e.submit("في المشروع "+proj+" خلي slugify تحول النص لـ slug (lowercase والمسافات تبقى -)").ID, 3*time.Minute)
@@ -172,5 +173,39 @@ func TestWorkspaceConflictAndConfinement(t *testing.T) {
 	os.Symlink(t.TempDir(), link)
 	if _, err := m.Preview(filepath.Join(root, "p"), []workspace.Edit{{Op: "create", Path: "out/x.txt", Content: "x"}}); err == nil {
 		t.Fatal("symlink escape must be denied")
+	}
+}
+
+// Rollback must not overwrite edits the user made after the change was applied (found in the Phase 2.1 docs review).
+func TestRollbackRefusesToOverwriteLaterUserEdits(t *testing.T) {
+	root := t.TempDir()
+	m := workspace.NewManager(security.NewPathGuard([]string{root}), filepath.Join(t.TempDir(), "bk"))
+	writeFiles(t, root, map[string]string{"p/a.txt": "one\ntwo\n", "p/b.txt": "keep\n"})
+	edits := []workspace.Edit{{Op: "replace", Path: "a.txt", Search: "two", Replace: "TWO"}, {Op: "create", Path: "c.txt", Content: "new\n"}}
+	cs, err := m.Preview(filepath.Join(root, "p"), edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "p/a.txt"), []byte("one\nTWO\nuser edit after apply\n"), 0o644)
+	err = m.Rollback(cs.ID)
+	if !errors.Is(err, workspace.ErrConflict) {
+		t.Fatalf("expected a conflict, got %v", err)
+	}
+	if !strings.Contains(read(t, filepath.Join(root, "p/a.txt")), "user edit after apply") || read(t, filepath.Join(root, "p/c.txt")) != "new\n" {
+		t.Fatal("a refused rollback must not change any file")
+	}
+	// Once the user's edit is gone again, rollback restores everything (and removes the created file).
+	os.WriteFile(filepath.Join(root, "p/a.txt"), []byte("one\nTWO\n"), 0o644)
+	if err := m.Rollback(cs.ID); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, filepath.Join(root, "p/a.txt")) != "one\ntwo\n" {
+		t.Fatalf("not restored: %q", read(t, filepath.Join(root, "p/a.txt")))
+	}
+	if _, err := os.Stat(filepath.Join(root, "p/c.txt")); !os.IsNotExist(err) {
+		t.Fatal("created file not removed")
 	}
 }

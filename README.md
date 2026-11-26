@@ -102,8 +102,24 @@ configs/             launchd templates
 scripts/             setup, dev, launchd install/uninstall, live smoke
 pkg/apexclient       stable Go client
 examples/qureo-adapter  generic host-app adapter (tested)
-docs/                ARCHITECTURE, API, INTEGRATION, TROUBLESHOOTING, BENCHMARKS, STATUS
+internal/workspace   multi-file inspect/preview/apply/rollback
+internal/semantic    hybrid retrieval + requirement-difference checker
+cmd/apexeval         evaluation suites (programming, browser, memory, providers)
+docs/                see the table below; docs/eval holds benchmark results
 ```
 
 ## Docs
-[Architecture](docs/ARCHITECTURE.md) · [API](docs/API.md) · [Integration](docs/INTEGRATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Benchmarks](docs/BENCHMARKS.md) · [Status & continuation](docs/STATUS.md)
+| Doc | Content |
+|---|---|
+| [STATUS](docs/STATUS.md) | What works, measured results, known gaps, exact continuation steps |
+| [Architecture](docs/ARCHITECTURE.md) | Components, agent loop, liveness, workspace engineering, browser service, memory |
+| [API](docs/API.md) · `GET /api/v1/openapi.json` | REST + WebSocket reference |
+| [Configuration](docs/CONFIGURATION.md) | Every environment variable |
+| [Providers](docs/PROVIDERS.md) | Setup and measured routing |
+| [Browser](docs/BROWSER.md) | Autopilot levels, safety, recovery, limits |
+| [Memory](docs/MEMORY.md) | Storage, trust levels, retrieval, reuse blocking |
+| [Workspace](docs/WORKSPACE.md) | Multi-file changes with diffs, tests and rollback |
+| [Security](docs/SECURITY.md) | Whole-system review and regression tests |
+| [Integration (QUREO)](docs/INTEGRATION.md) | Host integration via API or Go SDK |
+| [Evaluation](docs/eval/README.md) | Benchmark methodology; results in `docs/eval/` |
+| [Benchmarks](docs/BENCHMARKS.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) | Browser latency; common problems |

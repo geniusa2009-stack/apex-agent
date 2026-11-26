@@ -1,0 +1,126 @@
+{
+  "generated_at": "2026-11-26T07:42:46+02:00",
+  "model": "qwen2.5-coder:3b",
+  "results": [
+    {
+      "ID": "shop_add_cable",
+      "Group": "familiar",
+      "Lang": "en",
+      "state": "completed",
+      "correct": false,
+      "why": "state: CB-05 not in []",
+      "autopilot_status": "done",
+      "steps": 2,
+      "levels": {
+        "heuristic": 2
+      },
+      "failed_steps": 0,
+      "revisits": 0,
+      "unnecessary_actions": 0,
+      "recovered_failures": 0,
+      "autopilot_llm_calls": 0,
+      "total_llm_calls": 1,
+      "approval_requested": false,
+      "seconds": 14.657491875,
+      "timeout": false,
+      "answer": "✅ Browser objective: **done** — all subgoals satisfied with evidence\n\nTo add the USB-C Cable to the cart, follow these steps:\n\n1. Open the GadgetHub website at \u003chttp://127.0.0.1:51230/shop/cart\u003e.\n2. Click on the \"Items: see server\" link to view the available items.\n3. Locate the USB-C Cable in the list of items.\n4. Click on the \"Add to cart\" button next to the USB-C Cable.\n5. The USB-C Cable will now be added to your cart.\n\nIf you encounter any issues or need further assistance, please let me know.\n\n**Evidence from the pages** (verbatim):\n\n\u003e  | Cart – GadgetHub | Your cart | Your cart\n\u003e \n\u003e Items: see server\n\u003e \n\u003e Place order\n— http://127.0.0.1:51230/shop/cart\n\n**What I did:**\n1. ✓ [heuristic] click link \"Cart\" → navigated to http://127.0.0.1:51230/shop/cart\n2. ✓ [heuristic] observe cart → satisfied\n",
+      "trajectory": [
+        {
+          "action": "click",
+          "level": "heuristic",
+          "ms": 164,
+          "n": 1,
+          "reason": "best match for \"add the usb-c cable to the cart\" (score 5.6)",
+          "result": "navigated to http://127.0.0.1:51230/shop/cart",
+          "target": "link \"Cart\"",
+          "url": "http://127.0.0.1:51230/shop",
+          "verified": true
+        },
+        {
+          "action": "observe",
+          "level": "heuristic",
+          "ms": 0,
+          "n": 2,
+          "reason": "subgoal \"add the usb-c cable to the cart\" reached (matched \"cart\")",
+          "result": "satisfied",
+          "target": "cart",
+          "url": "http://127.0.0.1:51230/shop/cart",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "ID": "crash_recovery",
+      "Group": "new",
+      "Lang": "en",
+      "state": "completed",
+      "correct": true,
+      "autopilot_status": "done",
+      "steps": 2,
+      "levels": {
+        "extract": 1,
+        "heuristic": 1
+      },
+      "failed_steps": 0,
+      "revisits": 0,
+      "unnecessary_actions": 0,
+      "recovered_failures": 0,
+      "autopilot_llm_calls": 0,
+      "total_llm_calls": 1,
+      "approval_requested": false,
+      "seconds": 0.882600083,
+      "timeout": false,
+      "answer": "✅ Browser objective: **done** — all subgoals satisfied with evidence\n\nEnvironment variables take precedence over the config file.\n\n**Evidence from the pages** (verbatim):\n\n\u003e Configuration\n\u003e Orbit SDK reads its settings from configuration files and the environment.\n\u003e Config file\n\u003e Optional orbit.yaml in the working directory.\n\u003e Environment variables\n\u003e The following environment variables configure the SDK:\n\u003e Variable\tRequired\tDefault\tDescription\n\u003e ORBIT_URL\tyes\t—\tAddress of the Orbit…\n— http://127.0.0.1:51230/docs2/configuration\n\n**What I did:**\n1. ✓ [extract] extract Configuration → 471 chars\n2. ✓ [heuristic] observe configuration → satisfied\n",
+      "trajectory": [
+        {
+          "action": "extract",
+          "level": "extract",
+          "ms": 1,
+          "n": 1,
+          "reason": "collect evidence",
+          "result": "471 chars",
+          "target": "Configuration",
+          "url": "http://127.0.0.1:51230/docs2/configuration",
+          "verified": true
+        },
+        {
+          "action": "observe",
+          "level": "heuristic",
+          "ms": 0,
+          "n": 2,
+          "reason": "subgoal \"tell me what takes precedence over the config file\" reached (matched \"configuration\")",
+          "result": "satisfied",
+          "target": "configuration",
+          "url": "http://127.0.0.1:51230/docs2/configuration",
+          "verified": true
+        }
+      ]
+    },
+    {
+      "ID": "ho_assignee",
+      "Group": "heldout",
+      "Lang": "en",
+      "state": "failed",
+      "correct": false,
+      "why": "answer lacks lina; task failed",
+      "autopilot_status": "",
+      "steps": 0,
+      "levels": {},
+      "failed_steps": 0,
+      "revisits": 0,
+      "unnecessary_actions": 0,
+      "recovered_failures": 0,
+      "autopilot_llm_calls": 0,
+      "total_llm_calls": 0,
+      "approval_requested": false,
+      "seconds": 300.034656875,
+      "timeout": false,
+      "failure_classes": [
+        "deadline_exceeded"
+      ],
+      "answer": "",
+      "trajectory": null
+    }
+  ],
+  "seed": 42
+}

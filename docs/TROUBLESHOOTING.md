@@ -19,3 +19,10 @@
 | `403 forbidden_origin` | Add your front-end origin to `APEX_ALLOWED_ORIGINS`. |
 | launchd service not running | `launchctl print gui/$(id -u)/com.apex.agent`; logs in `~/Library/Logs/apex-agent/`. Reinstall with `make install-service`. |
 | Need to stop everything now | Dashboard **Emergency stop**, or `curl -X POST localhost:7070/api/v1/stop`. |
+| Task shows **waiting** on `ollama/<model>` for a long time | The local model is loading or busy; Ollama serves one request at a time on small machines. The call fails as `stalled` after `OLLAMA_FIRST_TOKEN_TIMEOUT` (default 120 s) or `OLLAMA_STALL_TIMEOUT` (30 s without output), then retries or falls back. Check `ollama ps`; use a smaller model or a cloud provider. |
+| Task failed with `deadline_exceeded` | It ran past `APEX_TASK_DEADLINE` (default 30 m). Partial results and the failure class are in the task. Raise the deadline for long project tasks. |
+| Task failed with `step_stalled` | A step reported no progress for `APEX_STEP_STALL_TIMEOUT`. It was retried within the budget and then failed. See the task's *Errors & recovery*. |
+| Tasks paused with `hold: low disk` | Free space fell below `APEX_MIN_FREE_DISK_MB` (default 300). Free space, then tasks resume automatically, or click **Resume all** (`POST /api/v1/resume`). `/health` shows `degraded_reasons: ["low_disk"]` below 512 MB. |
+| Task "not resumed: interrupted while running N times" | The task kept crashing the service across restarts, so it was failed instead of resumed again. Resubmit it after checking logs. |
+| `421 forbidden_host` | APEX or the browser service was reached through a non-loopback host name (DNS-rebinding protection). Use `127.0.0.1`/`localhost`, or add the name to `APEX_ALLOWED_HOSTS`. |
+| `rollback_failed` / `409 conflict` on rollback | `rollback_failed`: the change set id is unknown or its backup was removed (ids come from the task result, `cs_…`). `conflict`: a file was edited after the change was applied; APEX refuses to overwrite your edit and changes nothing. Undo your edit (or restore the file manually from the backup listed in the change set's `manifest.json` under `data/workspace-backups/`). |

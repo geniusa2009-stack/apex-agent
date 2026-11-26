@@ -453,7 +453,11 @@ func (m *Manager) Apply(id string) (*ChangeSet, error) {
 	}
 	manifest := []map[string]string{}
 	for i, f := range cs.Files {
-		entry := map[string]string{"path": f.Path, "op": f.Op}
+		// Hashes let Rollback refuse to overwrite edits made after the apply (and skip files never written).
+		entry := map[string]string{"path": f.Path, "op": f.Op, "old_hash": f.OldHash, "new_hash": f.NewHash}
+		if f.Op == "delete" {
+			entry["new_hash"] = ""
+		}
 		if f.Op != "create" {
 			bk := filepath.Join(cs.BackupDir, fmt.Sprintf("%03d.orig", i))
 			if err := os.WriteFile(bk, []byte(f.old), 0o600); err != nil {
@@ -515,7 +519,33 @@ func (m *Manager) Rollback(id string) error {
 	if _, err := m.Root(man.Root); err != nil {
 		return err
 	}
-	for _, f := range man.Files {
+	// Check every file before touching any: a file edited after the apply is a conflict (nothing is written).
+	skip := map[int]bool{}
+	for i, f := range man.Files {
+		abs, err := m.Guard.Resolve(filepath.Join(man.Root, f["path"]))
+		if err != nil {
+			return err
+		}
+		newH, hasNew := f["new_hash"]
+		if !hasNew {
+			continue // manifest from before hashes were recorded
+		}
+		cur := ""
+		if b, err := os.ReadFile(abs); err == nil {
+			cur = hash(string(b))
+		}
+		switch cur {
+		case newH:
+		case f["old_hash"]:
+			skip[i] = true // already in its original state (e.g. never written by a failed apply)
+		default:
+			return fmt.Errorf("%w: %s was modified after the change was applied; not rolling back", ErrConflict, f["path"])
+		}
+	}
+	for i, f := range man.Files {
+		if skip[i] {
+			continue
+		}
 		abs, err := m.Guard.Resolve(filepath.Join(man.Root, f["path"]))
 		if err != nil {
 			return err

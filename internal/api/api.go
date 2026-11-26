@@ -28,6 +28,7 @@ import (
 	"github.com/apex-agent/apex/internal/providers"
 	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
+	"github.com/apex-agent/apex/internal/workspace"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -570,6 +571,10 @@ func (s *Server) browserControl(op string) http.HandlerFunc {
 
 func (s *Server) workspaceRollback(w http.ResponseWriter, r *http.Request) {
 	out, err := s.Tools.Execute(r.Context(), "workspace.rollback", &tools.Call{Args: map[string]any{"changeset_id": r.PathValue("id")}, Approved: true})
+	if errors.Is(err, workspace.ErrConflict) {
+		writeErr(w, 409, "conflict", err.Error()) // files edited after the apply are never overwritten
+		return
+	}
 	if err != nil {
 		writeErr(w, 422, "rollback_failed", err.Error())
 		return

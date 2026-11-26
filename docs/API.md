@@ -10,7 +10,7 @@ Base URL: `http://127.0.0.1:7070/api/v1`. The machine-readable spec is served at
   ```json
   {"error": {"code": "validation_failed", "message": "message (or goal) is required"}}
   ```
-  Codes: `invalid_request` (400), `unauthorized` (401), `forbidden_origin` (403), `not_found` (404), `invalid_transition` (409), `unsupported_media_type` (415), `validation_failed` / `unverified` (422), `db_error` / `internal` (500).
+  Codes: `invalid_request` (400), `unauthorized` (401), `forbidden_origin` (403), `not_found` (404), `invalid_transition` (409), `unsupported_media_type` (415), `forbidden_host` (421, `Host` not loopback/allowed), `validation_failed` / `unverified` / `rollback_failed` (422), `db_error` / `internal` (500).
 
 ## Tasks
 
@@ -34,7 +34,10 @@ Returns the task plus `steps[]` (tool, purpose, status, attempts, verification, 
 
 Task fields:
 - `state`: `queued|running|paused|resuming|completed|failed|cancelled`
-- `state_reason`
+- `display_state`: `state` refined for UIs. `waiting` means blocked on a model call, or queued; `retrying` means backing off before a retry. Returned by both `GET /tasks` and `GET /tasks/{id}`.
+- `activity` (while running): `{phase: running|waiting|retrying, stage, tool, provider, model, attempt, detail, since}`, e.g. waiting on `ollama/qwen2.5-coder:3b`, attempt 2, stage `act`, tool `llm.code`.
+- `heartbeat_at`, `deadline_at`: liveness. A running task updates `heartbeat_at`; at `deadline_at` it fails with `deadline_exceeded`.
+- `state_reason`: for paused tasks it starts with `awaiting approval: `, `hold: ` (global pause or low disk) or `paused by user`.
 - `result`: markdown answer
 - `result_meta`: `tested`, `verification`, `sources`, `llm` (provider/model/latency per step), `repairs`, `failures`, `duration_ms`
 - `checkpoint`: full resumable state
@@ -49,11 +52,18 @@ Task fields:
 | `POST /tasks/{id}/reject` | Reject it: the step is skipped and the task reports it | 409 |
 | `POST /stop` | **Global emergency stop**: interrupt + pause running tasks, block new ones, stop browser actions | — |
 | `POST /start` | Release the global stop and re-queue waiting tasks | — |
+| `POST /pause` | **Global pause** (hold): running tasks pause at the next safe boundary with `hold: …`; new tasks wait | — |
+| `POST /resume` | Release a global pause or a resource hold (e.g. low disk) | — |
+| `POST /workspace/rollback/{id}` | Restore the files changed by an applied workspace change set (`cs_…`) | 409 `conflict` (a file was edited after the apply; nothing written), 422 `rollback_failed` |
+| `POST /providers/{name}/enable`, `/disable` | Include or exclude a provider from routing | 404 unknown provider |
+| `POST /browser/disconnect`, `/reconnect` | Detach from / re-attach to the browser (CDP mode leaves your browser running) | — |
 
 ## Status
-- `GET /health`: `status` (`ok`/`degraded`), `database` (`ok`, `disk_free_mb`, `last_write_error`), `browser`, `browser_ok`, `providers_available`, `global_stop`, `running_tasks`, `memory` counts, `sandbox` (mode + installed runtimes).
+- `GET /health`: `status` (`ok`/`degraded`), `degraded_reasons` (`database_unreachable`, `low_disk`), `hold`, `database` (`ok`, `disk_free_mb`, `last_write_error`), `browser`, `browser_ok`, `providers_available`, `global_stop`, `running_tasks`, `memory` counts, `sandbox` (mode + installed runtimes).
 - `GET /providers`: per provider `configured`, `available`, `model`, circuit state/reason, latency EWMA, success/failure counts, last error class, `capabilities`; plus recent `history`. Never includes keys.
 - `GET /metrics`: `core` (stages, tools, providers, API, tasks) and `browser` (navigate, observe, resolve, actions, wait, verify, editor, recovery). Each has `count`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `sufficient_samples` (≥ 20).
+- `GET /resources`: disk free (and the hold threshold), database size, process memory, goroutines, CPU, queue length, browser processes.
+- `GET /insights`: failure classes and recovery outcomes, provider success rate by task type.
 - `GET /tools`: registry with `input_schema`, `permission`, `timeout`, `idempotent`.
 - `GET /browser`: browser service status (current URL/title/action/locator strategy/wait condition, recoveries).
 - `GET /tool-executions?task_id=&limit=`: audit of tool calls (inputs redacted for credential-like keys).
@@ -82,6 +92,7 @@ Streams JSON events; the last 200 are replayed on connect:
 | `task.created` | A task was submitted |
 | `task.state` | State change, with `state`, `reason`, and `result` when final |
 | `task.progress` | Cursor/total/summary and browser snapshot |
+| `task.activity` | What a running task is doing or waiting on (see `activity` above) |
 | `task.approval_required` | A step needs approval: `step`, `tool`, `reason`, `args` |
 | `step.updated` | A plan step changed status |
 | `observation` | A stage/kind/summary record was stored |
@@ -99,7 +110,10 @@ Used by `apexd`. Requests carrying a browser `Origin` header are rejected.
 | `POST /v1/act` | `{action, target?: {role,name,label,placeholder,text,test_id,css,exact,nth}, value?, expect?: {url_contains,text_visible,element_visible,element_hidden}, approved?, idempotency_key?, timeout_ms?}` |
 | `POST /v1/editor` | `{op: detect\|read\|set\|submit, code?, editor?: {type,index}, submit_target?, result_expect?}` |
 | `POST /v1/screenshot` | `{full_page?}` → `{path}` |
-| `POST /v1/control` | `{op: pause\|resume\|stop\|recover}` |
+| `POST /v1/control` | `{op: pause\|resume\|stop\|recover\|disconnect\|reconnect}` (`crash` exists only with `BROWSER_TEST_HOOKS=1`, for benchmarks) |
+| `POST /v1/extract` | `{within?: heading, contains?: text}`: visible text of a section, or around a term |
+| `POST /v1/visual` | `{op: ocr}`: on-device OCR boxes of the current viewport (macOS) |
+| `POST /v1/tabs`, `POST /v1/history` | Tab list/switch/close; back/forward |
 | `GET /v1/health`, `GET /v1/metrics` | — |
 
 Error codes: `not_found` 404, `ambiguous` 409 (with `details.candidates`), `approval_required` 409, `credentials_refused` 403, `stale_element` 409, `timeout` 504, `browser_disconnected` / `page_crashed` 503, `stopped` 423, `invalid_url` 422.

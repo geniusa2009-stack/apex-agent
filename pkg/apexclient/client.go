@@ -30,6 +30,23 @@ type Task struct {
 	CreatedAt   string          `json:"created_at"`
 	UpdatedAt   string          `json:"updated_at"`
 	Steps       []Step          `json:"steps,omitempty"`
+	// DisplayState refines State for UIs: "waiting" (blocked on a model call or queued) and "retrying" (backing off).
+	DisplayState string    `json:"display_state,omitempty"`
+	Activity     *Activity `json:"activity,omitempty"` // present while running
+	DeadlineAt   string    `json:"deadline_at,omitempty"`
+	HeartbeatAt  string    `json:"heartbeat_at,omitempty"`
+}
+
+// Activity says what a running task is doing right now, e.g. waiting on provider/model (attempt n).
+type Activity struct {
+	Phase    string `json:"phase"` // running|waiting|retrying
+	Stage    string `json:"stage,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Attempt  int    `json:"attempt,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	Since    string `json:"since"`
 }
 
 // Step is a plan step.
@@ -148,6 +165,11 @@ func (c *Client) action(ctx context.Context, id, a string) error {
 }
 
 // Health returns the raw health document.
+// RollbackWorkspace restores the files changed by an applied workspace change set (id from the task result).
+func (c *Client) RollbackWorkspace(ctx context.Context, changesetID string) error {
+	return c.do(ctx, "POST", "/api/v1/workspace/rollback/"+url.PathEscape(changesetID), nil, nil)
+}
+
 func (c *Client) Health(ctx context.Context) (map[string]any, error) {
 	var h map[string]any
 	err := c.do(ctx, http.MethodGet, "/health", nil, &h)

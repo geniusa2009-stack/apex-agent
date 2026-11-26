@@ -159,6 +159,10 @@ func Load(root string) *Config {
 		MaxCostClass:      env("APEX_MAX_COST_CLASS", "high"),
 		TaskDeadline:      envDur("APEX_TASK_DEADLINE", 30*time.Minute),
 		MinFreeDiskMB:     int64(envInt("APEX_MIN_FREE_DISK_MB", 300)),
+		LLMCallTimeout:    envDur("APEX_LLM_CALL_TIMEOUT", 150*time.Second),
+		StepStallTimeout:  envDur("APEX_STEP_STALL_TIMEOUT", 10*time.Minute),
+		StepMaxRetries:    envInt("APEX_STEP_MAX_RETRIES", 2),
+		BackoffMax:        envDur("APEX_BACKOFF_MAX", 8*time.Second),
 		Providers:         map[string]ProviderConfig{},
 	}
 	c.Providers["groq"] = ProviderConfig{Name: "groq", BaseURL: env("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),

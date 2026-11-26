@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +196,28 @@ func TestWebSocketEvents(t *testing.T) {
 			}
 		}
 		seen[typ] = true
+	}
+}
+
+// Every route registered in internal/api/api.go must be documented in /api/v1/openapi.json.
+func TestOpenAPICoversEveryRoute(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(repoRoot(), "internal", "api", "api.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t, envOpts{})
+	_, spec := e.do("GET", "/api/v1/openapi.json", nil, nil)
+	paths, _ := spec["paths"].(map[string]any)
+	re := regexp.MustCompile(`HandleFunc\("(GET|POST|PUT|PATCH|DELETE) (/api/v1/[^"]+)"`)
+	n := 0
+	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
+		n++
+		p, ok := paths[m[2]].(map[string]any)
+		if !ok || p[strings.ToLower(m[1])] == nil {
+			t.Errorf("%s %s is not in the OpenAPI document", m[1], m[2])
+		}
+	}
+	if n < 30 {
+		t.Fatalf("found only %d routes; regex out of date?", n)
 	}
 }
