@@ -1,6 +1,6 @@
 # APEX — QUREO autonomous worker: status
 
-Updated: 2026-11-26 (milestone 3)
+Updated: 2026-11-26 (milestone 4)
 
 ## What runs today
 
@@ -88,7 +88,7 @@ statement is never answered with a flat print.
 ## Checks
 
 - `go test ./...` — green.
-- `cd browser-service && node --test test/browser.test.ts` — 33 tests green.
+- `cd browser-service && node --test test/browser.test.ts` — 36 tests green.
 - `npx tsc --noEmit` in `browser-service` and `dashboard`, `npm run build` in `dashboard` — green.
 - Requires `node@22` on PATH for the sandbox and browser tooling.
 
@@ -128,6 +128,38 @@ What changed: `qureo.LearnerGateReason` recognizes the gate (the key-points word
 session that can no longer advance now ends `blocked` with that reason instead of the vaguer "no next lesson is
 reachable". Tests: `TestLearnerGateReasonNamesTheComprehensionCheck` and
 `TestQureoSessionStopsAtTheLearnersComprehensionCheck`, which also asserts the gate is never clicked.
+
+## Milestone 4: full browser interaction, ported from the original bot
+
+The original Codex bot's browser service is extraction-only: all of its interaction lives in `scripts/autorun*.mjs`,
+which drives Playwright itself over CDP. That makes it a catalogue of techniques rather than a second controller, so
+the useful ones were ported into APEX's own browser service; there is still exactly one controller.
+
+Ported and now tested:
+
+| Capability | Where | What it does |
+| --- | --- | --- |
+| page preparation | `browser-service/src/prepare.ts`, `browser.prepare` | brings the tab forward, walks the page to the bottom in steps so lazily mounted sections render, revisits sections that stayed empty, reports what is still unrendered |
+| click through a cover | `src/actions.ts` | when Playwright's hit-tested click cannot land (overlay, animation, zero-size point), the same visible element is activated directly, or its choice label is clicked; a disabled or invisible target is refused, never forced |
+| link discovery | `src/links.ts`, `browser.links` | the page's own visible links and enabled buttons with their hrefs, so navigation targets come from the page |
+| verified navigation | `internal/agent/qureo_loop.go` | follows a discovered href, clicks it, and confirms the URL changed before treating the page as advanced |
+| activity feed | `/v1/activity`, `GET /api/v1/browser/activity`, dashboard panel | every interaction as it happened: action, target, strategy that landed, detail, whether the page navigated, duration |
+
+The session uses them: it prepares and re-reads a page up to three times before concluding it is empty, advances via
+the page's own links, and decides *why* it cannot continue before looking for another page — a locked chapter
+("يتم فتح الدروس عند التقدم في الفصول"), the learner's own "فهمت" confirmation, or the platform's graded test
+("الانتقال إلى اختبار منتصف الطريق") is reported as such, never forced and never taken.
+
+Live evidence, on the real signed-in site:
+
+- A click on "افتح المحرر الحر" opened the free editor (Ace, unlocked, index 0); APEX entered a loop program
+  (clipboard paste, verified by reading the editor back) and pressed the platform's own "تشغيل الكود"; the platform's
+  console echoed `sum 1..5 = 15`.
+- Clicks on "بدء التعلم" and "5 جملة if" navigated the app itself: `/section/106` → `/chapter/511004` → `/chapter/511005`,
+  where the platform states its lessons are still locked.
+- The worker on the lecture page skipped its three now-read-only exercises with their own reason, then stopped naming
+  the platform's graded test as the learner's: "the platform's next step is its graded test
+  (\"الانتقال إلى اختبار منتصف الطريق\"), which measures the learner: this session reports it instead of taking it".
 
 ## Known limits and next tasks
 

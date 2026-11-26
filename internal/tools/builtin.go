@@ -191,6 +191,14 @@ func RegisterBuiltins(r *Registry, d Deps) {
 			"wait_until": Enum("load state", "commit", "domcontentloaded", "load", "networkidle"), "timeout_ms": Num("timeout", 100, 120000)}),
 		Output:  Obj(nil, map[string]*Schema{"url": Str("", 0), "title": Str("", 0), "status": Num("", 0, 999)}),
 		Timeout: 90 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/navigate")})
+	r.Register(&Tool{Name: "browser.prepare", Description: "Prepare a lazily-rendered page: bring the tab forward, walk it to the bottom in steps so every section mounts, revisit sections that stayed empty, then return to the top. Reports what is still unrendered.",
+		Input: Obj(nil, map[string]*Schema{"session": Str("", 64), "step_px": Num("scroll step in pixels", 120, 2000),
+			"max_steps": Num("step cap", 1, 200), "settle_ms": Num("pause after each step", 0, 5000)}),
+		Timeout: 120 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/prepare")})
+	r.Register(&Tool{Name: "browser.links", Description: "List the page's own visible links and enabled buttons (text, href, whether in view), optionally filtered by pattern, so navigation targets come from the page instead of a guess.",
+		Input: Obj(nil, map[string]*Schema{"pattern": Str("regular expression over text or href", 300), "limit": Num("", 1, 500),
+			"include_buttons": Bool("also list enabled buttons"), "origin_only": Bool("same origin only"), "session": Str("", 64)}),
+		Timeout: 30 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: browserCall("/v1/links")})
 	r.Register(&Tool{Name: "browser.observe", Description: "Observe the visible page: URL, title, visible text, accessible controls, forms, errors, loading/success indicators, editors.",
 		Input: Obj(nil, map[string]*Schema{"session": Str("", 64), "mode": Enum("full, incremental (diff since last) or compact (bounded, relevance-ranked text with refs)", "full", "incremental", "compact"),
 			"max_text": Num("", 0, 200000), "max_controls": Num("", 1, 600), "focus": Str("objective terms used to rank controls", 500), "include_aria": Bool("")}),

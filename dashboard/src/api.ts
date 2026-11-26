@@ -93,6 +93,17 @@ export function connectEvents(onEvent: (e: ApexEvent) => void, onStatus: (connec
 }
 
 // ---- continuous QUREO mode ----
+
+/** One interaction the browser actually performed: the real click, its strategy, and where the page went. */
+export type BrowserActivity = {
+  at: string; action: string; target: string; strategy: string | null; ok: boolean; detail: string;
+  url_before: string; url_after: string; navigated: boolean; duration_ms: number;
+};
+
+export function getBrowserActivity(): Promise<{ entries: BrowserActivity[] }> {
+  return api<{ entries: BrowserActivity[] }>('/browser/activity');
+}
+
 export function getQureoSession(): Promise<QureoSession> {
   return api<QureoSession>('/qureo/session');
 }

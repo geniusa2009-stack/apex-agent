@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/qureo/session/start", s.qureoStart)
 	mux.HandleFunc("POST /api/v1/qureo/session/stop", s.qureoStop)
 	mux.HandleFunc("GET /api/v1/qureo/session", s.qureoSession)
+	mux.HandleFunc("GET /api/v1/browser/activity", s.browserActivity)
 	mux.HandleFunc("GET /api/v1/qureo/doctrine", s.qureoDoctrine)
 	mux.HandleFunc("GET /api/v1/memory/search", s.memorySearch)
 	mux.HandleFunc("GET /api/v1/memory/solutions", s.listSolutions)
@@ -910,6 +911,21 @@ func (s *Server) qureoSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, sess)
+}
+
+// browserActivity serves the interactions the browser actually performed, newest first, so the dashboard shows real
+// clicks and real navigations rather than a simulation of them.
+func (s *Server) browserActivity(w http.ResponseWriter, r *http.Request) {
+	if s.Agent == nil {
+		writeErr(w, 503, "browser_unavailable", "no agent is running")
+		return
+	}
+	out, err := s.Agent.BrowserActivity(r.Context())
+	if err != nil {
+		writeErr(w, 503, "browser_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 // qureoDoctrine serves the instruction system the running agent follows, so it can be audited without reading code.

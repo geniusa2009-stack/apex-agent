@@ -71,6 +71,7 @@ const dict = {
   qureoSession: { en: 'Continuous QUREO session', ar: 'جلسة QUREO المستمرة' },
   qureoSessionStart: { en: 'Start continuous solving', ar: 'ابدأ الحل المستمر' },
   qureoSessionStop: { en: 'Stop', ar: 'إيقاف' },
+  qureoBrowserActions: { en: 'Browser actions', ar: 'إجراءات المتصفح' },
   qureoSessionAttempted: { en: 'Exercises attempted', ar: 'تمارين جُرّبت' },
   qureoSolvedCount: { en: 'Verified successes', ar: 'نجاحات مُتحققة' },
   qureoFailedCount: { en: 'Failed exercises', ar: 'تمارين فشلت' },

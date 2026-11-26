@@ -170,6 +170,15 @@ type Deps struct {
 	Retriever  *semantic.Retriever
 }
 
+// BrowserActivity reports the interactions the browser actually performed, so a caller can show real clicks and real
+// navigations instead of a simulation of them.
+func (a *Agent) BrowserActivity(ctx context.Context) (map[string]any, error) {
+	if a.browser == nil {
+		return nil, fmt.Errorf("no browser service is configured")
+	}
+	return a.browser.Do(ctx, "/v1/activity", nil)
+}
+
 // New creates an agent and registers agent-level tools (llm.*, memory.lookup, research.gather, answer.compose, task.*).
 func New(d Deps, opts Options) *Agent {
 	if opts.Workers <= 0 {

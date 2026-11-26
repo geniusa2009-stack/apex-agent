@@ -2,7 +2,7 @@
 import { retryOnNavigation } from './util.ts';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import { setEditor, pickEditor, readEditor } from './editors.ts';
 import { collectPage, compact, diffStates, probeVersion } from './observe.ts';
 import type { PageState } from './observe.ts';
@@ -420,10 +420,56 @@ async function doAct(rt: BrowserRuntime, s: Session, req: ActRequest) {
     const before = { url: page.url(), version: (await probeVersion(page).catch(() => ({ version: -1 }))).version };
     const ta = now();
     let readText: string | undefined;
+    let clickStrategy = '';
+    // A covered, animating or zero-size overlay target defeats Playwright's hit-tested click (it waits for the point
+    // to be stable and unobstructed). The page's own control can still be activated directly; refuse a disabled or
+    // invisible one, so this fallback never presses something a learner could not press.
+    const alternateClick = async (loc: Locator) => {
+      const domClick = async () =>
+        loc.evaluate((el: Element) => {
+          const e = el as HTMLElement & { disabled?: boolean };
+          const r = e.getBoundingClientRect();
+          // @ts-ignore Chromium's checkVisibility
+          const seen = e.checkVisibility ? e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : r.width > 0 && r.height > 0;
+          if (!seen || r.width <= 0 || r.height <= 0) throw new Error('target is not visible');
+          if (e.disabled === true || e.getAttribute('aria-disabled') === 'true') throw new Error('target is disabled');
+          e.click();
+        });
+      const labelClick = async () =>
+        loc.evaluate((el: Element) => {
+          const input = el as HTMLInputElement;
+          if (!['radio', 'checkbox'].includes(String(input.type))) throw new Error('not a choice input');
+          if (input.disabled) throw new Error('choice input is disabled');
+          const label = input.labels?.[0] ?? document.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+          if (!label) throw new Error('no label for this choice');
+          (label as HTMLElement).click();
+        });
+      const attempts: string[] = [];
+      for (const [name, run] of [
+        ['dom-click', domClick],
+        ['label-click', labelClick],
+      ] as [string, () => Promise<void>][]) {
+        try {
+          await run();
+          clickStrategy = name;
+          return true;
+        } catch (err) {
+          attempts.push(`${name}: ${(err as Error).message.split('\n')[0].slice(0, 120)}`);
+        }
+      }
+      clickStrategy = 'none';
+      return false;
+    };
     const doIt = async () => {
       const loc = resolved?.locator;
       switch (req.action) {
-        case 'click': if (visual) await page.mouse.click(visual.x, visual.y); else await loc!.click({ timeout }); break;
+        case 'click':
+          if (visual) await page.mouse.click(visual.x, visual.y);
+          else
+            await loc!.click({ timeout }).catch(async (err) => {
+              if (!(await alternateClick(loc!))) throw err;
+            });
+          break;
         case 'dblclick': await loc!.dblclick({ timeout }); break;
         case 'fill': await loc!.fill(req.value ?? '', { timeout }); break;
         case 'type': await loc!.pressSequentially(req.value ?? '', { timeout }); break;
@@ -458,6 +504,7 @@ async function doAct(rt: BrowserRuntime, s: Session, req: ActRequest) {
     }
     timings.action_ms = ms(ta);
     rt.metrics.observe(`action.${req.action}`, timings.action_ms);
+    if (clickStrategy && clickStrategy !== 'none') rt.current!.strategy = `${rt.current!.strategy ?? ''} → ${clickStrategy}`.trim();
 
     // Wait for the outcome (event-driven).
     const tw = now();
@@ -506,11 +553,19 @@ async function doAct(rt: BrowserRuntime, s: Session, req: ActRequest) {
       level: resolved?.level ?? (visual ? 4 : null),
       target: targetInfo ? { tag: targetInfo.tag, text: targetInfo.text || targetInfo.aria } : visual ? { tag: 'visual', text: visual.text } : undefined,
       verified: verification.ok, verification_detail: verification.detail, settle,
+      // Which interaction actually landed: a plain click, a direct DOM activation, or the choice label.
+      strategy: [resolved?.strategy, clickStrategy && clickStrategy !== 'none' ? clickStrategy : ''].filter(Boolean).join(' → ') || null,
       url_before: before.url, url_after: s.page.url(), navigated: before.url !== s.page.url(), new_tab: newTab, tab: s.active,
       dialogs: s.dialogs.slice(dialogsBefore), downloads: s.downloads.slice(downloadsBefore), text: readText,
       errors_after: await visibleErrors(s.page), timings, duration_ms: ms(t0),
     };
     rt.metrics.observe('act.total', result.duration_ms, verification.ok);
+    rt.record({
+      at: new Date().toISOString(), action: req.action,
+      target: String(result.target?.text ?? target?.name ?? target?.text ?? visual?.text ?? ''),
+      strategy: result.strategy, ok: verification.ok && (settle !== 'no-change' || !['click', 'dblclick', 'press'].includes(req.action)),
+      detail: verification.detail, url_before: result.url_before, url_after: result.url_after, navigated: result.navigated, duration_ms: result.duration_ms,
+    });
     if (req.idempotency_key) s.done.set(req.idempotency_key, result);
     if (s.done.size > 5000) s.done.delete(s.done.keys().next().value!);
     return result;

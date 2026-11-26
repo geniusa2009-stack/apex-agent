@@ -95,3 +95,25 @@ func TestLearnerGateReasonNamesTheComprehensionCheck(t *testing.T) {
 		t.Fatalf("the word alone, without the key-points step, is not a gate: %q", got)
 	}
 }
+
+// A locked chapter is reported as locked, not as a page with nothing left to do.
+func TestLockedContentReasonNamesThePlatformsGate(t *testing.T) {
+	got := LockedContentReason("[الفصل5]جملة if\nيتم فتح الدروس عند التقدم في الفصول\nعبارة if")
+	if !strings.Contains(got, "locked by the platform") {
+		t.Fatalf("the lock was not named: %q", got)
+	}
+	if got := LockedContentReason("جرّب كتابة الكود!\n(1) اطبع \"alpha\""); got != "" {
+		t.Fatalf("an ordinary lesson page is not locked: %q", got)
+	}
+}
+
+// A graded test as the next step is named, and never taken for the learner.
+func TestAssessmentNextReasonNamesTheTest(t *testing.T) {
+	got := AssessmentNextReason([]string{"تم", "العودة إلى قائمة الفصول", "الانتقال إلى اختبار منتصف الطريق"})
+	if !strings.Contains(got, "graded test") {
+		t.Fatalf("the test was not named: %q", got)
+	}
+	if got := AssessmentNextReason([]string{"تشغيل الكود", "فهمت"}); got != "" {
+		t.Fatalf("an exercise control is not a graded test: %q", got)
+	}
+}

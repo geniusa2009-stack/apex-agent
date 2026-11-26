@@ -37,6 +37,8 @@ type multiPlatform struct {
 	sections [][]section
 	clicks   int
 	gate     bool // the lesson ends with the platform's own "فهمت" comprehension check
+	lazy     bool // the lesson renders its exercises only after the page has been walked
+	prepared bool
 	srv      *httptest.Server
 }
 
@@ -133,6 +135,11 @@ func newMultiPlatform(t *testing.T) *multiPlatform {
 			// The platform echoes what the entered program prints; nothing else is added.
 			s.echo = append(s.echo, printedBy(s.code))
 			write(map[string]any{"ok": true, "verified": true, "locator": "button"})
+		case "/v1/prepare":
+			p.prepared = true
+			write(map[string]any{"ready": true, "empty_sections": 0, "editors_visible": 1})
+		case "/v1/links":
+			write(map[string]any{"items": []any{}, "count": 0})
 		case "/v1/visual":
 			write(map[string]any{"matches": []any{}})
 		default:
@@ -196,7 +203,13 @@ func (p *multiPlatform) url() string {
 func (p *multiPlatform) page() map[string]any {
 	var text []string
 	var editors []any
+	lazyPending := p.lazy && !p.prepared
 	for i, s := range p.sections[p.lesson] {
+		if lazyPending {
+			// Only placeholders are rendered until the page has been walked, as on the real lesson page.
+			text = append(text, "Mounting…")
+			continue
+		}
 		text = append(text, s.statement, s.code)
 		text = append(text, s.echo...)
 		editors = append(editors, map[string]any{"type": "monaco", "index": i, "name": "code"})
@@ -554,6 +567,38 @@ func TestQureoSessionStopsAtTheLearnersComprehensionCheck(t *testing.T) {
 			}
 			if p.clicks != 0 {
 				t.Fatalf("the gate must not be forced, but the session clicked %d times", p.clicks)
+			}
+			return
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	t.Fatalf("session did not finish: %+v", e.app.Agent.QureoSessionView())
+}
+
+// A lesson whose exercises mount only as the page is walked must not be reported as finished: the session prepares
+// the page and reads it again before concluding anything.
+func TestQureoSessionMountsALazilyRenderedLesson(t *testing.T) {
+	t.Setenv("QUREO_ENGINE_URL", "")
+	t.Setenv("QUREO_ENGINE_TOKEN", "")
+	p := newMultiPlatform(t)
+	p.sections = [][]section{{{statement: "جرّب كتابة الكود!\n(1) اطبع \"alpha\""}}}
+	p.lazy = true
+	e := newEnv(t, envOpts{browserURL: p.srv.URL, providers: []providers.Provider{solveReply(`print("alpha")`)}})
+	if _, err := e.app.Agent.StartQureoSession(qureo.Limits{MaxAttemptsPerExercise: 2, MaxDurationSec: 60, CyclePauseMS: 50}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		cur := e.app.Agent.QureoSessionView()
+		if cur == nil {
+			t.Fatal("session disappeared")
+		}
+		if cur.State != qureo.SessionRunning {
+			if !p.prepared {
+				t.Fatalf("the session concluded without preparing the page: %+v", cur)
+			}
+			if cur.Solved != 1 {
+				t.Fatalf("the lazy exercise was not solved after the page was mounted: %+v", cur)
 			}
 			return
 		}

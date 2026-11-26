@@ -19,7 +19,10 @@ import (
 )
 
 // nextLessonRe matches the platform's own link to the following lesson.
-var nextLessonRe = regexp.MustCompile(`(?i)(الانتقال إلى الدرس التالي|الدرس التالي|next lesson|次のレッスン)`)
+var nextLessonRe = regexp.MustCompile(`(?i)(الانتقال إلى الدرس التالي|الدرس التالي|الانتقال إلى المراجعة|مراجعة الفصل|الانتقال إلى الفصل التالي|العودة إلى قائمة الفصول|قائمة الفصول|next lesson|次のレッスン)`)
+
+// forwardLinkPattern narrows link discovery to the page's own forward controls before they are read in full.
+const forwardLinkPattern = `الانتقال إلى|الدرس التالي|مراجعة|الفصل التالي|قائمة الفصول|next`
 
 // QureoLoop owns the running session (at most one at a time).
 type QureoLoop struct {
@@ -152,7 +155,7 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		l.mu.Unlock()
 		_ = cycles
 
-		page, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 20000.0})
+		pg, err := a.qureoObservePage(ctx, s)
 		if err != nil {
 			if ctx.Err() != nil {
 				a.qureoFinish(s, qureo.SessionStopped, "stopped")
@@ -164,7 +167,6 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 			a.qureoFinish(s, qureo.SessionBlocked, "cannot observe the QUREO page: "+err.Error())
 			return
 		}
-		pg, _ := page["page"].(map[string]any)
 		url := fmt.Sprint(pg["url"])
 		editors, _ := pg["editors"].([]any)
 		l.mu.Lock()
@@ -175,24 +177,26 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		a.publish("qureo.session", "", a.qureoSessionData(s))
 
 		if len(editors) == 0 {
-			if a.qureoAdvance(ctx, s) {
-				continue
-			}
+			// Why this page cannot be worked comes first: a lock, the learner's own confirmation, or a graded test is a
+			// reason to report, not a reason to wander off looking for another page.
 			if reason := qureoLearnerGate(pg); reason != "" {
 				a.qureoFinish(s, qureo.SessionBlocked, reason)
 				return
+			}
+			if a.qureoAdvance(ctx, s) {
+				continue
 			}
 			a.qureoFinish(s, qureo.SessionCompleted, "no exercise is visible on this page and no next lesson is reachable")
 			return
 		}
 		idx := a.qureoNextExercise(s, url, len(editors))
 		if idx < 0 {
-			if a.qureoAdvance(ctx, s) {
-				continue
-			}
 			if reason := qureoLearnerGate(pg); reason != "" {
 				a.qureoFinish(s, qureo.SessionBlocked, reason)
 				return
+			}
+			if a.qureoAdvance(ctx, s) {
+				continue
 			}
 			a.qureoFinish(s, qureo.SessionCompleted, "every exercise on this page is finished or out of attempts, and no next lesson is reachable")
 			return
@@ -272,54 +276,115 @@ func qureoLearnerGate(page map[string]any) string {
 		c, _ := raw.(map[string]any)
 		names = append(names, fmt.Sprint(c["name"]))
 	}
-	return qureo.LearnerGateReason(fmt.Sprint(page["text"]), names)
+	text := fmt.Sprint(page["text"])
+	if reason := qureo.LearnerGateReason(text, names); reason != "" {
+		return reason
+	}
+	if reason := qureo.LockedContentReason(text); reason != "" {
+		return reason
+	}
+	return qureo.AssessmentNextReason(names)
 }
 
-// qureoAdvance navigates to the next lesson when the current page is finished.
-func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
-	a.qureoSetStep(s, "Navigating to the next lesson")
-	// The next-lesson link lives at the end of the lesson: walk down to it before looking, otherwise it is not mounted.
-	var pg map[string]any
-	name, role, before := "", "", ""
-	for attempt := 0; attempt < 6; attempt++ {
-		page, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 8000.0})
-		if err != nil {
-			return false
-		}
-		pg, _ = page["page"].(map[string]any)
-		before = fmt.Sprint(pg["url"])
-		ctrls, _ := pg["controls"].([]any)
-		for _, raw := range ctrls {
-			c, _ := raw.(map[string]any)
-			n := strings.TrimSpace(fmt.Sprint(c["name"]))
-			if nextLessonRe.MatchString(n) {
-				name, role = n, fmt.Sprint(c["role"])
-				break
-			}
-		}
-		if name != "" {
+// qureoObservePage reads the page, and when it shows no exercise editor it first walks the page so a lazily mounted
+// lesson renders its sections, then reads again. A page that is really empty still reads as empty.
+func (a *Agent) qureoObservePage(ctx context.Context, s *qureo.Session) (map[string]any, error) {
+	page, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 20000.0})
+	if err != nil {
+		return nil, err
+	}
+	pg, _ := page["page"].(map[string]any)
+	if eds, _ := pg["editors"].([]any); len(eds) > 0 {
+		return pg, nil
+	}
+	// A freshly opened page can read as empty while it is still rendering. Walk it and read again, a bounded number of
+	// times, so a page that is merely late is never mistaken for a page with nothing on it.
+	for attempt := 0; attempt < 3; attempt++ {
+		a.qureoSetStep(s, "Walking the page so its sections render")
+		if _, err := a.qureoCall(ctx, s, "browser.prepare", map[string]any{}); err != nil {
 			break
-		}
-		if _, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "scroll", "value": 900.0}); err != nil {
-			return false
 		}
 		select {
 		case <-ctx.Done():
-			return false
-		case <-time.After(250 * time.Millisecond):
+			return pg, nil
+		case <-time.After(700 * time.Millisecond):
+		}
+		again, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 20000.0})
+		if err != nil {
+			break
+		}
+		if pg2, _ := again["page"].(map[string]any); pg2 != nil {
+			pg = pg2
+			if eds, _ := pg["editors"].([]any); len(eds) > 0 {
+				return pg, nil
+			}
 		}
 	}
-	if name == "" {
+	return pg, nil
+}
+
+// qureoAdvance follows the page's own route onward — the next lesson, the chapter review, the next chapter — by
+// discovering the link the platform rendered, clicking it, and confirming the page actually changed.
+func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
+	a.qureoSetStep(s, "Looking for the page's own way forward")
+	// Best effort: a page that is already mounted needs no preparation, and one that does not answer still has links.
+	_, _ = a.qureoCall(ctx, s, "browser.prepare", map[string]any{})
+	page, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 8000.0})
+	if err != nil {
 		return false
 	}
-	target := map[string]any{"name": name}
-	if role != "" {
-		target["role"] = role
+	pg, _ := page["page"].(map[string]any)
+	before := fmt.Sprint(pg["url"])
+
+	// The link, not a label guess: the page states where it can go next and with which URL.
+	href, label := "", ""
+	if found, err := a.qureoCall(ctx, s, "browser.links", map[string]any{"pattern": forwardLinkPattern, "include_buttons": true, "limit": 60.0}); err == nil {
+		items, _ := found["items"].([]any)
+		for _, raw := range items {
+			it, _ := raw.(map[string]any)
+			text, url := strings.TrimSpace(fmt.Sprint(it["text"])), fmt.Sprint(it["href"])
+			if !nextLessonRe.MatchString(text) || url == "" || url == "null" || url == before {
+				continue
+			}
+			href, label = url, text
+			break
+		}
 	}
-	if _, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "click", "target": target}); err != nil {
-		return false
+	if href != "" {
+		a.qureoSetStep(s, "Following the page's own link: "+label)
+		if out, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "click", "target": map[string]any{"text": label, "exact": true}}); err == nil {
+			if ver, _ := out["verification"].(map[string]any); ver["navigation"] == true {
+				return true
+			}
+		}
+		// The control refused a direct click (an overlay or an animated wrapper): follow the same visible link.
+		if _, err := a.qureoCall(ctx, s, "browser.navigate", map[string]any{"url": href}); err != nil {
+			return false
+		}
+		return a.qureoWaitForNavigation(ctx, s, before)
 	}
-	// Wait for the next page, boundedly.
+
+	// No link was rendered, but a control with the same meaning may still be present.
+	ctrls, _ := pg["controls"].([]any)
+	for _, raw := range ctrls {
+		c, _ := raw.(map[string]any)
+		name := strings.TrimSpace(fmt.Sprint(c["name"]))
+		if nextLessonRe.MatchString(name) {
+			target := map[string]any{"name": name}
+			if role := fmt.Sprint(c["role"]); role != "" && role != "null" {
+				target["role"] = role
+			}
+			if _, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "click", "target": target}); err != nil {
+				return false
+			}
+			return a.qureoWaitForNavigation(ctx, s, before)
+		}
+	}
+	return false
+}
+
+// qureoWaitForNavigation confirms the page really moved, so an accepted click is never assumed to have advanced.
+func (a *Agent) qureoWaitForNavigation(ctx context.Context, s *qureo.Session, before string) bool {
 	for i := 0; i < 40; i++ {
 		select {
 		case <-ctx.Done():

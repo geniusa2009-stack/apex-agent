@@ -156,6 +156,39 @@ func LearnerGateReason(text string, controlNames []string) string {
 		"\" and then answer its questions, which unlocks the next lesson. That confirmation is the learner's own, so this session reports it instead of making it"
 }
 
+// lockedLessonsRe matches the platform's own notice that a chapter's lessons are still shut.
+var lockedLessonsRe = regexp.MustCompile(`(?i)(يتم فتح الدروس عند التقدم في الفصول|يتم فتح الدروس|الدروس مغلقة|lessons (?:are )?(?:locked|unlock)|locked until)`)
+
+// LockedContentReason names a locked chapter instead of reporting the page as finished: nothing here can be worked,
+// and the reason is the platform's own gate rather than an absence of exercises.
+func LockedContentReason(text string) string {
+	m := lockedLessonsRe.FindString(text)
+	if m == "" {
+		return ""
+	}
+	return "this chapter's lessons are still locked by the platform (\"" + strings.TrimSpace(m) +
+		"\"); nothing here can be worked, and the lock is not bypassed"
+}
+
+// assessmentRe matches the platform's graded tests, which belong to the learner and are never taken for them.
+var assessmentRe = regexp.MustCompile(`(?i)(اختبار منتصف الطريق|اختبار نهائي|اختبار الفصل|اختبار|امتحان|mid-?course test|final exam|quiz|test)`)
+
+// AssessmentNextReason names a graded test that is the platform's next step, so a finished lesson is not reported as a
+// dead end and the test is never taken on the learner's behalf.
+func AssessmentNextReason(controlNames []string) string {
+	for _, n := range controlNames {
+		trimmed := strings.TrimSpace(n)
+		if trimmed == "" || !assessmentRe.MatchString(trimmed) {
+			continue
+		}
+		// "الانتقال إلى اختبار منتصف الطريق" is the platform's own forward control; a bare word is not.
+		if strings.HasPrefix(trimmed, "الانتقال إلى") || strings.HasPrefix(trimmed, "ابدأ") {
+			return "the platform's next step is its graded test (\"" + trimmed + "\"), which measures the learner: this session reports it instead of taking it"
+		}
+	}
+	return ""
+}
+
 // IsErrorLine reports whether a visible line is the platform's error output.
 func IsErrorLine(line string) bool { return errorShownRe.MatchString(line) }
 

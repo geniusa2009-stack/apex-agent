@@ -121,6 +121,40 @@ require(['vs/editor/editor.main'], function () {
 </section>
 <section aria-label="Console" id="console"><p>10</p></section></main>`),
 
+  // A lesson whose exercises mount only when scrolled into view, whose run control is covered by an overlay, and
+  // whose choices are radios behind labels: the shapes QUREO actually renders.
+  '/course/lazy-lesson': () =>
+    shell('Lazy lesson', `<main><h1>Lazy lesson</h1>
+<section id="s1" style="height:520px"><p>Intro</p></section>
+<section id="s2" style="height:520px"><p>Mounting…</p></section>
+<section id="s3" style="height:520px"><p>Mounting…</p></section>
+<section id="s4" style="height:520px"><p>Mounting…</p></section>
+<section id="ex" style="height:520px;position:relative">
+  <div id="lazy-body" hidden>
+    <p>(1) اطبع "lazy"</p>
+    <textarea aria-label="Code editor"></textarea>
+    <p style="position:relative"><button id="run" type="button">تشغيل الكود</button><span id="cover" style="position:absolute;inset:0;background:rgba(0,0,0,0.01)"></span></p>
+    <section aria-label="Console" id="console"></section>
+    <form id="q"><label for="opt-a"><input id="opt-a" type="radio" name="opt" value="a">1 print(1)</label>
+      <label for="opt-b"><input id="opt-b" type="radio" name="opt" value="b">2 print("x")</label>
+      <button id="odd" type="button" disabled>التالي</button></form>
+    <button id="done" type="button" hidden>فهمت</button>
+  </div>
+</section>
+<a href="/course/lesson-1">الانتقال إلى الدرس التالي</a>
+<script>
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) {
+      io.unobserve(e.target);
+      if (e.target.id === 'ex') { document.getElementById('lazy-body').hidden = false; }
+      else { e.target.innerHTML = '<p>Section ' + e.target.id + ' content</p><textarea aria-label="Code ' + e.target.id + '"></textarea>'; }
+    }
+  }, { threshold: 0.2 });
+  document.querySelectorAll('main section').forEach((s, i) => { if (i) io.observe(s); });
+  document.getElementById('run').onclick = () => { document.getElementById('console').textContent = 'ran lazily'; };
+  document.getElementById('odd').onclick = () => { document.body.dataset.odd = 'clicked'; };
+</script></main>`),
+
   '/course/ace-locked': () =>
     shell('Exercise 3: Ace editor', `<main><h1>Exercise 3: Ace editor (Python)</h1>
 <section aria-label="Problem"><p>أسند 2 إلى apples ثم اطبعها</p></section>

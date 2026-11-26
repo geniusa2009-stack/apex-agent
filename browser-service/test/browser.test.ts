@@ -263,6 +263,42 @@ describe('code editors', () => {
     assert.equal(missing.status, 404);
   });
 
+  test('preparing a lazily rendered page mounts its sections, and clicking works through an overlay', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/lazy-lesson', force: true });
+    const before = await ok('/v1/observe', { mode: 'full' });
+    assert.doesNotMatch(before.page?.text ?? '', /اطبع "lazy"/, 'the exercise is not mounted before the page is walked');
+
+    const prepared = await ok('/v1/prepare', {});
+    assert.equal(prepared.empty_sections, 0, JSON.stringify(prepared));
+    assert.ok(prepared.editors_visible > 0, 'the exercise editor mounted while the page was walked');
+    const mounted = await ok('/v1/observe', { mode: 'full' });
+    assert.match(mounted.page?.text ?? '', /اطبع "lazy"/);
+
+    // The Run control sits under a transparent overlay: Playwright's hit-tested click cannot land on it.
+    const click = await ok('/v1/act', { action: 'click', target: { name: 'تشغيل الكود', role: 'button' } });
+    assert.match(String(click.strategy ?? ''), /dom-click|label-click/, JSON.stringify(click));
+    const after = await ok('/v1/observe', { mode: 'full' });
+    assert.match(after.page?.text ?? '', /ran lazily/);
+  });
+
+  test('a disabled control is never pressed by the click fallbacks', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/lazy-lesson', force: true });
+    await ok('/v1/prepare', {});
+    const attempt = await call('/v1/act', { action: 'click', target: { name: 'التالي', role: 'button' }, timeout_ms: 3000 });
+    assert.notEqual(attempt.status, 200, 'a disabled control must not be activated');
+    const obs = await ok('/v1/observe', { mode: 'full' });
+    assert.doesNotMatch(String((obs.page as any)?.text ?? ''), /clicked/);
+  });
+
+  test('link discovery reads the page\'s own forward links for navigation', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/lazy-lesson', force: true });
+    const links = await ok('/v1/links', { pattern: 'التالي', include_buttons: true });
+    const item = (links.items as any[]).find((i) => i.kind === 'link');
+    assert.ok(item, JSON.stringify(links));
+    assert.match(item.text, /الانتقال إلى الدرس التالي/);
+    assert.match(item.href, /\/course\/lesson-1$/);
+  });
+
   test('a section read separates the example panel from the hints that follow it', async () => {
     await ok('/v1/navigate', { url: lab + '/course/example-panel', force: true });
     const sec = await ok('/v1/section', { editor_index: 0 });

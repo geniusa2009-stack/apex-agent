@@ -37,6 +37,20 @@ export const lastUrlOf = (s: Session): string => s.lastUrls[s.active] ?? '';
 
 export type Activity = { action: string; strategy: string; wait: string; startedAt: number };
 
+/** One interaction as it happened: what was pressed, whether it landed, and where the page went. */
+export type ActivityEntry = {
+  at: string;
+  action: string;
+  target: string;
+  strategy: string | null;
+  ok: boolean;
+  detail: string;
+  url_before: string;
+  url_after: string;
+  navigated: boolean;
+  duration_ms: number;
+};
+
 export class BrowserRuntime {
   browser?: Browser;
   mode: 'launch' | 'cdp' = config.cdpUrl ? 'cdp' : 'launch';
@@ -45,6 +59,13 @@ export class BrowserRuntime {
   recoveries = 0;
   launches = 0;
   lastError = '';
+  /** The newest interactions, for the dashboard and for explaining an outcome after the fact. */
+  activity: ActivityEntry[] = [];
+  record(entry: ActivityEntry): void {
+    this.activity.push(entry);
+    if (this.activity.length > 100) this.activity.splice(0, this.activity.length - 100);
+  }
+
   paused = false;
   stopped = false;
   detached = false; // explicit user disconnect: do not auto-reconnect

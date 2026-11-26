@@ -1,7 +1,7 @@
 // Phase-2 dashboard panels: task insight, autopilot trajectory, providers control, resources, insights, memory, history, logs.
 import { useCallback, useEffect, useState } from 'react';
-import { api, getQureoSession, startQureoSession, stopQureoSession } from './api.ts';
-import type { ApexEvent, QureoSession, Task } from './api.ts';
+import { api, getBrowserActivity, getQureoSession, startQureoSession, stopQureoSession } from './api.ts';
+import type { ApexEvent, BrowserActivity, QureoSession, Task } from './api.ts';
 import { clock, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 
@@ -308,10 +308,12 @@ export function QureoPanel({ lang, task }: { lang: Lang; task: Task }) {
 // verified, what failed and exactly why it is blocked. Every number comes from the running session state.
 export function QureoSessionPanel({ lang }: { lang: Lang }) {
   const [sess, setSess] = useState<QureoSession | undefined>(undefined);
+  const [acts, setActs] = useState<BrowserActivity[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const load = useCallback(() => {
     getQureoSession().then(setSess).catch((e) => setErr(String(e.message ?? e)));
+    getBrowserActivity().then((r) => setActs(r.entries ?? [])).catch(() => setActs([]));
   }, []);
   useEffect(() => {
     load();
@@ -355,6 +357,22 @@ export function QureoSessionPanel({ lang }: { lang: Lang }) {
         <dd className="wrap">{sess?.last_success ? `${sess.last_success.code ?? ''} · ${sess.last_success.verified_by ?? ''}` : '—'}</dd>
         {(sess?.blocked || sess?.stop_reason) && (<><dt>{t(lang, 'qureoBlocked')}</dt><dd className="wrap badc">{sess.blocked || sess.stop_reason}</dd></>)}
       </dl>
+      <h3>{t(lang, 'qureoBrowserActions')}</h3>
+      {acts.length === 0 ? (
+        <p className="muted small">—</p>
+      ) : (
+        <ul className="timeline">
+          {acts.slice(0, 10).map((a, i) => (
+            <li key={`${a.at}-${i}`} className={a.ok ? 'k-ok' : 'k-error'}>
+              <span className="stage">{a.action}</span> <span dir="auto">{a.target || '—'}</span>
+              <div className="muted small" dir="auto">
+                {a.detail}{a.strategy ? ` · ${a.strategy}` : ''} · {a.duration_ms}ms{a.navigated ? ' · navigated' : ''}
+              </div>
+              <div className="muted small" dir="ltr">{a.url_after}</div>
+            </li>
+          ))}
+        </ul>
+      )}
       {sess?.failures && sess.failures.length > 0 && (
         <>
           <h3>{t(lang, 'qureoFailedCount')}</h3>
