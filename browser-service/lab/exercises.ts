@@ -107,6 +107,24 @@ require(['vs/editor/editor.main'], function () {
 
   // QUREO's exercise shows its expected result in its own "مثال: النتيجة" panel, followed by a numbered hint list.
   // The panel's value must be readable on its own: the hints that follow it are not part of the expected result.
+  // A lesson-completion screen: a checkbox the learner must tick, and the button that stays shut until they do.
+  '/course/gate-open': () =>
+    shell('Lesson done', `<main><h1>Lesson done</h1>
+<ul><li><label for="cb1"><span><input id="cb1" type="checkbox">Reviewed the key points</span></label></li></ul>
+<p><button id="done" type="button" disabled>Done</button> <a href="/course/lesson-1">Back to lessons</a></p>
+<p id="state" role="status"></p>
+<script>
+  const cb = document.getElementById('cb1'), done = document.getElementById('done'), st = document.getElementById('state');
+  cb.addEventListener('change', () => { st.textContent = cb.checked ? 'checked' : 'unchecked'; done.disabled = !cb.checked; });
+  done.onclick = () => { location.href = '/course/lesson-1'; };
+</script></main>`),
+
+  // The same screen after the platform settled it: the box and its button are both disabled, and the way on is a link.
+  '/course/gate-settled': () =>
+    shell('Lesson settled', `<main><h1>Lesson settled</h1>
+<ul><li><label for="cb2"><span><input id="cb2" type="checkbox" disabled>Reviewed the key points</span></label></li></ul>
+<p><button id="done2" type="button" disabled>Done</button> <a href="/course/lesson-1">Back to lessons</a></p></main>`),
+
   '/course/example-panel': () =>
     shell('Exercise 3: computed value', `<main><h1>Exercise 3: computed value (Python)</h1>
 <section id="ex">

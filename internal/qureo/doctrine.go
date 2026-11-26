@@ -189,6 +189,13 @@ func AssessmentNextReason(controlNames []string) string {
 	return ""
 }
 
+// assessmentWords is the short, declared list of concepts that mark a graded test. It is used to leave such a test
+// alone; it is not a menu of UI labels to click.
+var assessmentWords = regexp.MustCompile(`(?i)(اختبار|امتحان|تقييم نهائي|quiz|exam|test|assessment)`)
+
+// IsAssessmentLabel reports whether a control names a graded test, which this agent never takes for the learner.
+func IsAssessmentLabel(label string) bool { return assessmentWords.MatchString(label) }
+
 // IsErrorLine reports whether a visible line is the platform's error output.
 func IsErrorLine(line string) bool { return errorShownRe.MatchString(line) }
 

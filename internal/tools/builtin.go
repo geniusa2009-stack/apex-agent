@@ -195,6 +195,9 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		Input: Obj(nil, map[string]*Schema{"session": Str("", 64), "step_px": Num("scroll step in pixels", 120, 2000),
 			"max_steps": Num("step cap", 1, 200), "settle_ms": Num("pause after each step", 0, 5000)}),
 		Timeout: 120 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/prepare")})
+	r.Register(&Tool{Name: "browser.gate", Description: "Complete a screen that waits behind a checkbox: find an unchecked box with a visible label that shares a container with a disabled button, tick it through a real click, verify the state, then press the button that became enabled. A disabled box is reported, never forced.",
+		Input:   Obj(nil, map[string]*Schema{"dry_run": Bool("only inspect, change nothing"), "settle_ms": Num("pause after each step", 100, 3000), "session": Str("", 64)}),
+		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/gate")})
 	r.Register(&Tool{Name: "browser.links", Description: "List the page's own visible links and enabled buttons (text, href, whether in view), optionally filtered by pattern, so navigation targets come from the page instead of a guess.",
 		Input: Obj(nil, map[string]*Schema{"pattern": Str("regular expression over text or href", 300), "limit": Num("", 1, 500),
 			"include_buttons": Bool("also list enabled buttons"), "origin_only": Bool("same origin only"), "session": Str("", 64)}),

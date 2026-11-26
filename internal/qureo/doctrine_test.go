@@ -117,3 +117,17 @@ func TestAssessmentNextReasonNamesTheTest(t *testing.T) {
 		t.Fatalf("an exercise control is not a graded test: %q", got)
 	}
 }
+
+// A graded test is left alone; an ordinary lesson card is not.
+func TestIsAssessmentLabelLeavesTestsAlone(t *testing.T) {
+	for _, label := range []string{"الانتقال إلى اختبار منتصف الطريق", "اختبار الفصل", "Final exam", "Chapter quiz"} {
+		if !IsAssessmentLabel(label) {
+			t.Fatalf("%q must be treated as a graded test", label)
+		}
+	}
+	for _, label := range []string{"4 مراجعة الفهم", "5 جملة if", "مقدمة", "Practice"} {
+		if IsAssessmentLabel(label) {
+			t.Fatalf("%q is not a graded test", label)
+		}
+	}
+}

@@ -290,6 +290,33 @@ describe('code editors', () => {
     assert.doesNotMatch(String((obs.page as any)?.text ?? ''), /clicked/);
   });
 
+  test('a checkbox gate is ticked, verified, and its button pressed', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/gate-open', force: true });
+    const inspect = await ok('/v1/gate', { dry_run: true });
+    assert.equal(inspect.found, true, JSON.stringify(inspect));
+    assert.equal(inspect.gate.checked, false);
+    assert.equal(inspect.gate.dependent_button.disabled, true);
+
+    const done = await ok('/v1/gate', {});
+    assert.equal(done.completed, true, JSON.stringify(done));
+    const steps = (done.evidence as any[]).map((e) => e.step);
+    assert.ok(steps.includes('checkbox ticked'), steps.join(', '));
+    assert.ok(steps.includes('button enabled'), steps.join(', '));
+    // The page moved on through its own route.
+    const after = await ok('/v1/observe', { mode: 'full' });
+    assert.match(after.page?.url ?? '', /\/course\/lesson-1$/);
+  });
+
+  test('a checkbox the platform disabled is reported, never forced', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/gate-settled', force: true });
+    const res = await ok('/v1/gate', {});
+    assert.equal(res.found, true, JSON.stringify(res));
+    assert.equal(res.actionable, false, JSON.stringify(res));
+    assert.match(String(res.reason), /disabled by the platform/);
+    const after = await ok('/v1/observe', { mode: 'full' });
+    assert.match(after.page?.url ?? '', /\/course\/gate-settled$/, 'nothing was clicked on a settled screen');
+  });
+
   test('a multiple-choice option is selected through its visible label', async () => {
     await ok('/v1/navigate', { url: lab + '/course/lazy-lesson', force: true });
     await ok('/v1/prepare', {});

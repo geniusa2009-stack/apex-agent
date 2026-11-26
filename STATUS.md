@@ -1,6 +1,6 @@
 # APEX — QUREO autonomous worker: status
 
-Updated: 2026-11-26 (milestone 4)
+Updated: 2026-11-26 (milestone 5)
 
 ## What runs today
 
@@ -88,7 +88,7 @@ statement is never answered with a flat print.
 ## Checks
 
 - `go test ./...` — green.
-- `cd browser-service && node --test test/browser.test.ts` — 37 tests green.
+- `cd browser-service && node --test test/browser.test.ts` — 39 tests green.
 - `npx tsc --noEmit` in `browser-service` and `dashboard`, `npm run build` in `dashboard` — green.
 - Requires `node@22` on PATH for the sandbox and browser tooling.
 
@@ -160,6 +160,31 @@ Live evidence, on the real signed-in site:
 - The worker on the lecture page skipped its three now-read-only exercises with their own reason, then stopped naming
   the platform's graded test as the learner's: "the platform's next step is its graded test
   (\"الانتقال إلى اختبار منتصف الطريق\"), which measures the learner: this session reports it instead of taking it".
+
+## Milestone 5: checkbox gates, lesson cards, and the wall at the mid-course test
+
+A lesson-completion screen can wait behind a checkbox plus a button that stays shut until it is ticked. That is now a
+capability of its own, `browser.gate`, written against structure and state rather than wording: it finds an unchecked
+box that has a visible label and shares a container with a disabled button, ticks it through a real click on what a
+learner presses, reads the checked state back, then presses the button that became enabled and verifies the page moved.
+A box the platform itself disabled is reported and left alone, because its state is a completion record, not an
+invitation. Two browser-service tests cover both halves (39 green).
+
+The worker uses it before concluding it is stuck, and it can also walk a course page's lesson cards in order, bounded,
+skipping graded tests — a test is an assessment, so `qureo.IsAssessmentLabel` excludes it and the card list is what
+gets walked (memory of tried cards prevents a loop).
+
+That was exercised on the live page. The screen at
+`https://me-tp.qureo.education/chapter/511004/lecture/511004010` holds a checkbox with the `disabled` attribute and
+`display: none`, painted by a span and an SVG inside its label; both a hit-tested click and a direct label activation
+left `checked: false` and "تم" `disabled: true`. The step is settled by the platform. The worker recorded exactly that
+("the checkbox is disabled by the platform, so this step is already settled or not yet available; it is reported
+rather than forced"), skipped the three finished exercises with their own reason, and stopped naming the platform's
+graded mid-course test as the learner's.
+
+Everything reachable is therefore done: chapter 4's lessons read PERFECT/CLEAR/finished, chapter 5 states
+"يتم فتح الدروس عند التقدم في الفصول", and the lecture says seven correct answers on the mid-course test unlock the
+next lesson. That test is the only route onward, and it is the learner's.
 
 ## Known limits and next tasks
 

@@ -24,13 +24,19 @@ var nextLessonRe = regexp.MustCompile(`(?i)(الانتقال إلى الدرس �
 // forwardLinkPattern narrows link discovery to the page's own forward controls before they are read in full.
 const forwardLinkPattern = `الانتقال إلى|الدرس التالي|مراجعة|الفصل التالي|قائمة الفصول|next`
 
+// lessonCardRe matches a control that names a numbered lesson or chapter, which is how a course page lists its path.
+var lessonCardRe = regexp.MustCompile(`^\s*\d+\s*\S|^\s*(الدرس|الفصل|الوحدة)\s`)
+
 // QureoLoop owns the running session (at most one at a time).
 type QureoLoop struct {
-	mu     sync.Mutex
-	sess   *qureo.Session
-	store  *qureo.SessionStore
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu sync.Mutex
+	// triedCards remembers which course-page cards this session has already opened, so a walk down a lesson list
+	// never loops over the same card.
+	triedCards map[string]bool
+	sess       *qureo.Session
+	store      *qureo.SessionStore
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 // QureoSessionView returns the current (or last) session snapshot.
@@ -177,6 +183,11 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		a.publish("qureo.session", "", a.qureoSessionData(s))
 
 		if len(editors) == 0 {
+			// A screen that waits behind a checkbox is settled first: the box is ticked through a real click, its state
+			// verified, and the button it unblocks pressed. A box the platform disabled is reported, never forced.
+			if a.qureoCompleteGate(ctx, s) {
+				continue
+			}
 			// Why this page cannot be worked comes first: a lock, the learner's own confirmation, or a graded test is a
 			// reason to report, not a reason to wander off looking for another page.
 			if reason := qureoLearnerGate(pg); reason != "" {
@@ -191,6 +202,9 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		}
 		idx := a.qureoNextExercise(s, url, len(editors))
 		if idx < 0 {
+			if a.qureoCompleteGate(ctx, s) {
+				continue
+			}
 			if reason := qureoLearnerGate(pg); reason != "" {
 				a.qureoFinish(s, qureo.SessionBlocked, reason)
 				return
@@ -323,6 +337,27 @@ func (a *Agent) qureoObservePage(ctx context.Context, s *qureo.Session) (map[str
 	return pg, nil
 }
 
+// qureoCompleteGate settles a screen that waits behind a checkbox and follows the button it unblocks. It reports a
+// gate it could not act on and returns false, so the caller can take an enabled route instead of forcing anything.
+func (a *Agent) qureoCompleteGate(ctx context.Context, s *qureo.Session) bool {
+	a.qureoSetStep(s, "Checking whether this screen waits behind a checkbox")
+	out, err := a.qureoCall(ctx, s, "browser.gate", map[string]any{})
+	if err != nil || out == nil || out["found"] != true {
+		return false
+	}
+	if out["actionable"] != true {
+		if reason := fmt.Sprint(out["reason"]); reason != "" && reason != "null" && reason != "<nil>" {
+			a.log.Info("qureo session: a checkbox gate was not acted on", "reason", reason, "url", fmt.Sprint(out["url"]))
+		}
+		return false
+	}
+	if out["completed"] == true && out["navigated"] == true {
+		a.publish("qureo.session", "", map[string]any{"event": "gate_completed", "url_after": out["url_after"]})
+		return true
+	}
+	return false
+}
+
 // qureoAdvance follows the page's own route onward — the next lesson, the chapter review, the next chapter — by
 // discovering the link the platform rendered, clicking it, and confirming the page actually changed.
 func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
@@ -364,6 +399,11 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 		return a.qureoWaitForNavigation(ctx, s, before)
 	}
 
+	// A course page lists its lessons as cards rather than links. Walk them in order, bounded, and take the first one
+	// that opens a lesson with something to work in; a locked or empty one is left alone and the next is tried.
+	if a.qureoOpenFirstUsableLesson(ctx, s, before) {
+		return true
+	}
 	// No link was rendered, but a control with the same meaning may still be present.
 	ctrls, _ := pg["controls"].([]any)
 	for _, raw := range ctrls {
@@ -381,6 +421,77 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 		}
 	}
 	return false
+}
+
+// qureoOpenFirstUsableLesson walks the lesson cards a course or chapter page shows. It never opens a graded test:
+// that is an assessment, and the vocabulary it excludes is a short declared list of assessment words rather than a
+// fixed label. Each candidate is verified by what the page becomes, and an unhelpful page is left the way it was found.
+func (a *Agent) qureoOpenFirstUsableLesson(ctx context.Context, s *qureo.Session, before string) bool {
+	found, err := a.qureoCall(ctx, s, "browser.links", map[string]any{"include_buttons": true, "limit": 80.0})
+	if err != nil {
+		return false
+	}
+	items, _ := found["items"].([]any)
+	var cards []string
+	for _, raw := range items {
+		it, _ := raw.(map[string]any)
+		if fmt.Sprint(it["kind"]) != "button" {
+			continue
+		}
+		name := strings.TrimSpace(fmt.Sprint(it["text"]))
+		if name == "" || name == "null" || qureo.IsAssessmentLabel(name) || !lessonCardRe.MatchString(name) {
+			continue
+		}
+		cards = append(cards, name)
+	}
+	key := func(name string) string { return fmt.Sprint(before) + "|" + name }
+	for i, name := range cards {
+		if i >= 5 {
+			break
+		}
+		l := a.qureoLoop
+		l.mu.Lock()
+		if l.triedCards == nil {
+			l.triedCards = map[string]bool{}
+		}
+		tried := l.triedCards[key(name)]
+		l.triedCards[key(name)] = true
+		l.mu.Unlock()
+		if tried {
+			continue
+		}
+		a.qureoSetStep(s, "Opening the next lesson card: "+name)
+		if _, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "click", "target": map[string]any{"text": name, "exact": true}}); err != nil {
+			continue
+		}
+		if !a.qureoWaitForNavigation(ctx, s, before) {
+			continue
+		}
+		page, err := a.qureoObservePage(ctx, s)
+		if err != nil {
+			return false
+		}
+		if reason := qureoLockedNotice(page); reason != "" {
+			a.log.Info("qureo session: a lesson card led to locked content", "card", name, "reason", reason)
+			// Back to the list and try the next card.
+			if _, err := a.qureoCall(ctx, s, "browser.history", map[string]any{"op": "back"}); err == nil {
+				if a.qureoWaitForNavigation(ctx, s, fmt.Sprint(page["url"])) {
+					continue
+				}
+			}
+			return false
+		}
+		if eds, _ := page["editors"].([]any); len(eds) > 0 {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// qureoLockedNotice reports the platform's locked-lessons notice on a page.
+func qureoLockedNotice(page map[string]any) string {
+	return qureo.LockedContentReason(fmt.Sprint(page["text"]))
 }
 
 // qureoWaitForNavigation confirms the page really moved, so an accepted click is never assumed to have advanced.
