@@ -1,0 +1,146 @@
+package qureo
+
+// The QUREO doctrine: the original Codex bot's instruction system, reconciled with APEX, kept in one place so the
+// agent's rules are readable, testable, and reported with provenance. Nothing here is a suggestion to the tools: the
+// session runtime and the tools enforce these rules, and the rules that cannot be enforced (honesty about evidence,
+// no hidden answers) are stated where the agent composes its answer.
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Rule is one instruction the agent follows, with where it came from.
+type Rule struct {
+	ID     string `json:"id"`
+	Text   string `json:"text"`
+	Origin string `json:"origin"`
+}
+
+// Doctrine returns the complete rule set, ordered by codex rule number then APEX addition.
+func Doctrine() []Rule {
+	rules := []Rule{
+		{ID: "evidence-first", Origin: "codex:START_HERE_CLAUDE development constraints",
+			Text: "Only report an exercise as done when the platform's own visible response supports it; otherwise record it as attempted."},
+		{ID: "no-hidden-answers", Origin: "codex:AGENT_HANDOFF hard safety rules",
+			Text: "Use only visibly rendered content and normal enabled controls; never read hidden answer fields, cookies, storage or private platform APIs."},
+		{ID: "no-bypass", Origin: "codex:NEXT_AGENT_PROMPT invariants",
+			Text: "Never bypass sign-in, locked lessons, assessments or anti-bot rules; a locked exercise is skipped and reported, not forced."},
+		{ID: "source-grounded", Origin: "codex:autorun-local-model prompt",
+			Text: "Solve from the exercise's own visible statement and example; the model may not invent syntax, values or lines the statement does not show."},
+		{ID: "preserve-lines", Origin: "codex:autorun-code-plan",
+			Text: "When the statement says not to change a line, keep that line exactly as shown."},
+		{ID: "readonly-example", Origin: "codex:autorun-policy read-only view",
+			Text: "A read-only editor that asks only to run the shown program is executed as-is, never rewritten."},
+		{ID: "expected-error", Origin: "codex:autorun-policy expected-error demonstration",
+			Text: "An exercise that asks to find the error in a program is complete when the platform shows that error after running the unchanged program."},
+		{ID: "fill-in-blank", Origin: "codex:autorun-exercises visible blanks",
+			Text: "Fill-in-the-blank inputs are filled only when the visible source example uniquely determines the value."},
+		{ID: "survey-skip", Origin: "codex:autorun-support-branch",
+			Text: "Self-confidence surveys and non-graded questions are not answered; the session moves on to the next exercise."},
+		{ID: "bounded-retries", Origin: "codex:NEXT_AGENT_PROMPT engineering rules",
+			Text: "Retries are bounded and a failed candidate is never submitted twice; repeated identical failure ends the exercise, not the session."},
+		{ID: "automated-not-mastery", Origin: "codex:START_HERE_CLAUDE",
+			Text: "Automated completion is recorded separately from human mastery and never counts as mastery."},
+		{ID: "verify-before-cache", Origin: "codex:START_HERE_CLAUDE",
+			Text: "A solution is remembered only after the platform's feedback verified it."},
+		{ID: "output-match-is-not-a-verdict", Origin: "apex:qureo.verify",
+			Text: "When the platform shows no pass or fail, matching its printed output to the exercise's own visible expected result is reported as that basis, never as a platform verdict."},
+		{ID: "single-controller", Origin: "apex:architecture",
+			Text: "APEX is the only browser controller; no second browser client and no QUREO autorun runs while APEX holds the session."},
+		{ID: "continuous-until-blocked", Origin: "apex:session runtime",
+			Text: "A session keeps solving exercise after exercise and lesson after lesson until it is stopped, nothing unfinished is reachable, or a real blocker is recorded with its exact reason."},
+	}
+	sort.SliceStable(rules, func(i, j int) bool { return rules[i].ID < rules[j].ID })
+	return rules
+}
+
+// DoctrineText renders the rules for a prompt or a report.
+func DoctrineText(lang string) string {
+	heading := "QUREO doctrine (the rules this agent follows):"
+	prefix := "- "
+	if strings.HasPrefix(strings.ToLower(lang), "ar") {
+		heading = "عقيدة QUREO (القواعد التي يتبعها الوكيل):"
+	}
+	var sb strings.Builder
+	sb.WriteString(heading)
+	sb.WriteString("\n")
+	for _, r := range Doctrine() {
+		sb.WriteString(prefix)
+		sb.WriteString(r.Text)
+		sb.WriteString("\n")
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// ExerciseKind is how the page's own state classifies an exercise; the original bot's policy distinguished these
+// because each is completed by a different user action.
+type ExerciseKind string
+
+const (
+	KindCode        ExerciseKind = "code"
+	KindReadonlyRun ExerciseKind = "readonly_example_run"
+	KindErrorDemo   ExerciseKind = "expected_error_demo"
+	KindFillBlanks  ExerciseKind = "fill_in_blank"
+	KindChoice      ExerciseKind = "multiple_choice"
+	KindSurvey      ExerciseKind = "survey"
+	KindLocked      ExerciseKind = "locked"
+	KindNotExercise ExerciseKind = "not_exercise"
+)
+
+// SectionAction is what the session must do for a classified exercise.
+type SectionAction string
+
+const (
+	ActSolve      SectionAction = "solve"
+	ActRunAsIs    SectionAction = "run_as_is"
+	ActShowError  SectionAction = "show_error"
+	ActFillBlanks SectionAction = "fill_blanks"
+	ActSkip       SectionAction = "skip"
+)
+
+// SectionPolicy is the decision for one exercise section, with the visible evidence for it.
+type SectionPolicy struct {
+	Kind   ExerciseKind  `json:"kind"`
+	Action SectionAction `json:"action"`
+	Reason string        `json:"reason"`
+}
+
+// ClassifySection applies the doctrine to a section the browser service just read.
+func ClassifySection(text string, editorLocked, runEnabled, hasBlanks bool, choices int, isExercise bool) SectionPolicy {
+	t := strings.Join(strings.Fields(text), " ")
+	switch {
+	case !isExercise && choices == 0:
+		return SectionPolicy{KindNotExercise, ActSkip, "no code editor, options or exercise statement is visible in this section"}
+	case editorLocked && !runEnabled:
+		return SectionPolicy{KindLocked, ActSkip, "the editor and its run control are both disabled: this exercise is locked"}
+	case surveyRe.MatchString(t) && choices > 0:
+		return SectionPolicy{KindSurvey, ActSkip, "this is a self-confidence survey, not a graded exercise"}
+	case expectedErrorRe.MatchString(t) && errorShownRe.MatchString(t):
+		return SectionPolicy{KindErrorDemo, ActShowError, "the platform shows the error this demonstration asks to find"}
+	case expectedErrorRe.MatchString(t):
+		return SectionPolicy{KindErrorDemo, ActRunAsIs, "the exercise asks to find the error in the shown program, so it runs unchanged"}
+	case editorLocked && runEnabled, runEnabled && readonlyRe.MatchString(t):
+		return SectionPolicy{KindReadonlyRun, ActRunAsIs, "the exercise asks to run the shown program unchanged"}
+	case hasBlanks:
+		return SectionPolicy{KindFillBlanks, ActFillBlanks, "the exercise has visible fill-in-the-blank inputs"}
+	case choices >= 2:
+		return SectionPolicy{KindChoice, ActSolve, "the exercise shows selectable options"}
+	}
+	return SectionPolicy{KindCode, ActSolve, "a code exercise with an editable editor"}
+}
+
+// IsErrorLine reports whether a visible line is the platform's error output.
+func IsErrorLine(line string) bool { return errorShownRe.MatchString(line) }
+
+var (
+	// surveyRe matches the platform's non-graded self-confidence surveys.
+	surveyRe = regexp.MustCompile(`(?i)(ما مدى ثقتك|مدى ثقتك|قيّم مستوى|تقييم ذاتي|self[- ]?confidence|survey|استبيان)`)
+	// expectedErrorRe matches an exercise that asks for an error to be found rather than fixed.
+	expectedErrorRe = regexp.MustCompile(`(?i)(ابحث عن الأخطاء|اكتشف الخطأ|find the error|find the bug)`)
+	// readonlyRe matches an exercise that asks to run the shown program without changing it.
+	readonlyRe = regexp.MustCompile(`(?i)(دون تعديل البرنامج|من دون تعديل البرنامج|without changing the program|run the program as shown)`)
+	// errorShownRe matches the platform's visible error output.
+	errorShownRe = regexp.MustCompile(`(?i)(SyntaxError|Traceback|NameError|TypeError|IndentationError|حدث خطأ)`)
+)

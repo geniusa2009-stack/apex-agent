@@ -26,6 +26,7 @@ import (
 	"github.com/apex-agent/apex/internal/memory"
 	"github.com/apex-agent/apex/internal/metrics"
 	"github.com/apex-agent/apex/internal/providers"
+	"github.com/apex-agent/apex/internal/qureo"
 	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
 	"github.com/apex-agent/apex/internal/workspace"
@@ -105,6 +106,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/metrics", s.metrics)
 	mux.HandleFunc("GET /api/v1/tools", s.listTools)
+	mux.HandleFunc("POST /api/v1/qureo/session/start", s.qureoStart)
+	mux.HandleFunc("POST /api/v1/qureo/session/stop", s.qureoStop)
+	mux.HandleFunc("GET /api/v1/qureo/session", s.qureoSession)
+	mux.HandleFunc("GET /api/v1/qureo/doctrine", s.qureoDoctrine)
 	mux.HandleFunc("GET /api/v1/memory/search", s.memorySearch)
 	mux.HandleFunc("GET /api/v1/memory/solutions", s.listSolutions)
 	mux.HandleFunc("GET /api/v1/memory/solutions/{id}", s.getSolution)
@@ -275,6 +280,9 @@ type TaskView struct {
 	Activity     *agent.Activity       `json:"activity,omitempty"`
 	Steps        []*memory.Step        `json:"steps,omitempty"`
 	Observations []*memory.Observation `json:"observations,omitempty"`
+	// Mode is "qureo" for QUREO-mode tasks; Qureo carries their live stages, status and evidence.
+	Mode  string           `json:"mode,omitempty"`
+	Qureo *agent.QureoView `json:"qureo,omitempty"`
 }
 
 func (s *Server) view(ctx context.Context, t *memory.Task, detail bool) *TaskView {
@@ -287,6 +295,9 @@ func (s *Server) view(ctx context.Context, t *memory.Task, detail bool) *TaskVie
 	}
 	if t.State == memory.StateResuming || t.State == memory.StateQueued {
 		v.DisplayState = "waiting"
+	}
+	if q := agent.QureoProgress(t, v.Activity); q != nil {
+		v.Mode, v.Qureo = "qureo", q
 	}
 	if detail {
 		v.Steps, _ = s.Store.ListSteps(ctx, t.ID)
@@ -851,4 +862,58 @@ func (s *Server) dashboard() http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
 		http.ServeFile(w, r, p)
 	})
+}
+
+// ---- continuous QUREO mode ----
+
+type qureoStartRequest struct {
+	MaxAttemptsPerExercise int `json:"max_attempts_per_exercise"`
+	MaxDurationSec         int `json:"max_duration_s"`
+	CyclePauseMS           int `json:"cycle_pause_ms"`
+}
+
+// qureoStart begins a supervised continuous session that keeps solving until it is stopped or blocked.
+func (s *Server) qureoStart(w http.ResponseWriter, r *http.Request) {
+	var req qureoStartRequest
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "invalid_request", err.Error())
+		return
+	}
+	sess, err := s.Agent.StartQureoSession(qureo.Limits{MaxAttemptsPerExercise: req.MaxAttemptsPerExercise,
+		MaxDurationSec: req.MaxDurationSec, CyclePauseMS: req.CyclePauseMS})
+	if err != nil {
+		writeErr(w, 503, "qureo_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, 200, sess)
+}
+
+// qureoStop ends the session at the next safe point.
+func (s *Server) qureoStop(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = decode(r, &req)
+	sess := s.Agent.StopQureoSession(req.Reason)
+	if sess == nil {
+		writeErr(w, 404, "no_session", "no QUREO session has been started")
+		return
+	}
+	writeJSON(w, 200, sess)
+}
+
+// qureoSession reports the live session state the dashboard shows.
+func (s *Server) qureoSession(w http.ResponseWriter, r *http.Request) {
+	sess := s.Agent.QureoSessionView()
+	if sess == nil {
+		writeJSON(w, 200, map[string]any{"state": "idle", "solved": 0, "attempted": 0, "failed": 0, "skipped": 0})
+		return
+	}
+	writeJSON(w, 200, sess)
+}
+
+// qureoDoctrine serves the instruction system the running agent follows, so it can be audited without reading code.
+func (s *Server) qureoDoctrine(w http.ResponseWriter, r *http.Request) {
+	lang := r.URL.Query().Get("lang")
+	writeJSON(w, 200, map[string]any{"rules": qureo.Doctrine(), "count": len(qureo.Doctrine()), "text": qureo.DoctrineText(lang)})
 }

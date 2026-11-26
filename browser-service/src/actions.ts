@@ -1,4 +1,5 @@
 // Navigation, observation, verified actions, tabs, extraction, visual fallback and code-editor submission.
+import { retryOnNavigation } from './util.ts';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 import type { Page } from 'playwright';
@@ -16,6 +17,8 @@ type Expect = { url_contains?: string; text_visible?: string; element_visible?: 
 export type ActRequest = {
   session?: string; action: string; target?: Target; value?: string; files?: string[]; expect?: Expect; timeout_ms?: number;
   approved?: boolean; idempotency_key?: string; allow_download?: boolean; follow_new_tab?: boolean; visual_fallback?: boolean;
+  /** Click the control inside the section that owns this editor: one page can hold several exercises with identical labels. */
+  scope_editor?: number;
 };
 
 type CollectOpts = { maxText: number; maxControls: number };
@@ -106,7 +109,7 @@ export async function observe(rt: BrowserRuntime, body: { session?: string; mode
   const t0 = now();
   const max = Math.min(body.max_text ?? 20000, 200000);
   const prev = s.cache.state;
-  try {
+  const read = async () => {
     if ((body.mode === 'incremental' || body.mode === 'compact') && prev) {
       const v = await probeVersion(s.page);
       if (v.url === prev.url && v.version === prev.version && v.nav === prev.nav) {
@@ -133,6 +136,10 @@ export async function observe(rt: BrowserRuntime, body: { session?: string; mode
     }
     rt.metrics.observe('observe.full', d);
     return { mode: 'full', changed: true, page: state, tabs: tabList, tab: s.active, aria, duration_ms: d };
+  };
+  try {
+    // A navigation in flight destroys the execution context mid-read: retry until the page settles.
+    return await retryOnNavigation(read, () => s.page.waitForLoadState('domcontentloaded', { timeout: 5000 }).then(() => {}).catch(() => {}));
   } catch (err) {
     rt.metrics.observe('observe.full', ms(t0), false);
     throw classify(err);
@@ -304,6 +311,53 @@ function descriptorTarget(s: Session, ref: string): Target {
   return d ? { role: d.role, name: d.name, exact: true, nth: d.nth } : {};
 }
 
+/**
+ * Re-target a click to the control that belongs to the given editor's section. A review page renders several
+ * exercises at once with identical button labels ("Run", "Try again"), so the label alone picks the wrong one.
+ * The matching element is tagged and clicked through a css target, so Playwright still performs a real click.
+ */
+async function scopeToEditor(page: Page, editorIndex: number, target: Target): Promise<Target> {
+  const label = (target.name ?? target.text ?? '').toString();
+  if (!label) return target;
+  const token = await page.evaluate(({ idx, label, role }) => {
+    const norm = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const want = norm(label);
+    // Ace and the other rich editors keep a textarea inside themselves: counting both would shift every index.
+    const primary = (el: Element) => {
+      const owner = el.closest('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor');
+      return !owner || owner === el;
+    };
+    const editors = Array.from(document.querySelectorAll('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor,textarea'))
+      .filter((e) => primary(e) && (e as HTMLElement).getBoundingClientRect().height > 0);
+    const editor = editors[idx];
+    if (!editor) return '';
+    const nameOf = (el: Element) => norm(el.textContent || el.getAttribute('aria-label') || (el as HTMLInputElement).value);
+    // A collapsed hint panel can hold a hidden twin of the same control: only a control the user can see counts.
+    const usable = (el: Element) => {
+      const e = el as HTMLElement;
+      const r = e.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      // @ts-ignore Chromium's checkVisibility
+      if (e.checkVisibility && !e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      return !el.closest('[aria-hidden="true"],[hidden]');
+    };
+    let node: Element | null = editor;
+    for (let depth = 0; node && depth < 24; depth++, node = node.parentElement) {
+      const hit = Array.from(node.querySelectorAll('button,a,[role=button],[role=link],input[type=button]')).find((el) => {
+        if (nameOf(el) !== want || !usable(el)) return false;
+        return !role || (el.getAttribute('role') ?? el.tagName.toLowerCase()) === role;
+      });
+      if (hit) {
+        const t = 'apex-' + Math.random().toString(36).slice(2);
+        hit.setAttribute('data-apex-scope', t);
+        return t;
+      }
+    }
+    return '';
+  }, { idx: editorIndex, label, role: target.role ?? '' }).catch(() => '');
+  return token ? { css: `[data-apex-scope="${token}"]` } : target;
+}
+
 async function doAct(rt: BrowserRuntime, s: Session, req: ActRequest) {
   const page = s.page;
   const timeout = req.timeout_ms ?? config.timeouts.action;
@@ -313,15 +367,17 @@ async function doAct(rt: BrowserRuntime, s: Session, req: ActRequest) {
 
   let resolved: Resolved | undefined;
   let visual: { x: number; y: number; text: string } | undefined;
-  if (NEEDS_TARGET.has(req.action) || (req.target && req.action !== 'scroll')) {
-    if (!req.target) throw new ApiError(422, 'invalid_request', `action ${req.action} needs a target`);
+  let target = req.target;
+  if (typeof req.scope_editor === 'number' && target) target = await scopeToEditor(page, req.scope_editor, target);
+  if (NEEDS_TARGET.has(req.action) || (target && req.action !== 'scroll')) {
+    if (!target) throw new ApiError(422, 'invalid_request', `action ${req.action} needs a target`);
     const tr = now();
     try {
-      if (req.target.visual) throw new ApiError(404, 'not_found', 'visual target requested');
-      resolved = await waitResolve(s, req.target, Math.min(req.timeout_ms ?? config.timeouts.resolve, config.timeouts.resolve));
+      if (target.visual) throw new ApiError(404, 'not_found', 'visual target requested');
+      resolved = await waitResolve(s, target, Math.min(req.timeout_ms ?? config.timeouts.resolve, config.timeouts.resolve));
     } catch (err) {
       // Level 4: visual fallback for clicks when the DOM has no matching control (canvas, image-only buttons).
-      const label = req.target.name ?? req.target.text;
+      const label = target.name ?? target.text;
       if (!(err instanceof ApiError) || err.code !== 'not_found' || req.action !== 'click' || !label || req.visual_fallback === false) throw err;
       const found = await findText(page, label).catch(() => ({ matches: [] as { cx: number; cy: number; text: string }[], duration_ms: 0 }));
       const exact = found.matches.filter((m) => m.text.toLowerCase().trim() === label.toLowerCase().trim());

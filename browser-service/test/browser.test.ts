@@ -225,6 +225,74 @@ describe('code editors', () => {
     });
   }
 
+  test('a transparent textarea over a highlight layer is still a detected editor', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/transparent-editor', force: true });
+    const obs = await ok('/v1/observe', { mode: 'full' });
+    const eds = (obs.page?.editors ?? []) as { type: string }[];
+    assert.equal(eds.length, 1, JSON.stringify(obs.page?.editors));
+    assert.equal(eds[0].type, 'textarea');
+    const set = await ok('/v1/editor', { op: 'set', code: 'print("hello")' });
+    assert.equal(set.verified, true, JSON.stringify(set));
+    const read = await ok('/v1/editor', { op: 'read' });
+    assert.equal(read.text, 'print("hello")');
+  });
+
+  test('a click can be scoped to the section that owns a given editor', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/two-exercises', force: true });
+    const obs = await ok('/v1/observe', { mode: 'full' });
+    const eds = (obs.page?.editors ?? []) as { type: string; index: number }[];
+    assert.equal(eds.length, 2, JSON.stringify(obs.page?.editors));
+    await ok('/v1/act', { action: 'click', target: { name: 'تشغيل الكود', role: 'button' }, scope_editor: 1 });
+    const after = await ok('/v1/observe', { mode: 'full' });
+    assert.match(after.page?.text ?? '', /ran ex2/, 'the second section\'s Run button must be the one clicked');
+    // The same click without a scope is refused rather than guessed, which is why the scope exists.
+    const unscoped = await call('/v1/act', { action: 'click', target: { name: 'تشغيل الكود', role: 'button' } });
+    assert.equal(unscoped.status, 409);
+  });
+
+  test('a section read returns one exercise, not the whole page', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/two-exercises', force: true });
+    const first = await ok('/v1/section', { editor_index: 0 });
+    assert.match(first.text, /اطبع "one"/);
+    assert.doesNotMatch(first.text, /اطبع "two"/);
+    assert.deepEqual(first.controls.map((c: any) => c.name), ['تشغيل الكود']);
+    const second = await ok('/v1/section', { editor_index: 1 });
+    assert.match(second.text, /اطبع "two"/);
+    assert.equal(second.editor.index, 1);
+    const missing = await call('/v1/section', { editor_index: 9 });
+    assert.equal(missing.status, 404);
+  });
+
+  test('an Ace editor is detected, reports its lock, and accepts code after the page reset', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/ace-locked', force: true });
+    const obs = await ok('/v1/observe', { mode: 'full' });
+    const eds = (obs.page?.editors ?? []) as { type: string; locked?: boolean }[];
+    assert.equal(eds.length, 1, JSON.stringify(obs.page?.editors));
+    assert.equal(eds[0].type, 'ace');
+    assert.equal(eds[0].locked, true);
+    // A locked Ace editor refuses input: that is reported at once instead of burning the fill timeout.
+    const blocked = await ok('/v1/editor', { op: 'set', code: 'apples = 2' });
+    assert.equal(blocked.verified, false);
+    assert.equal(blocked.locked, true);
+    // The page's own reset control unlocks it, and the same fill then verifies through Ace's own value.
+    await ok('/v1/act', { action: 'click', target: { name: 'أعد المحاولة' } });
+    const set = await ok('/v1/editor', { op: 'set', code: 'apples = 2\napples = apples + 8\nprint(apples)' });
+    assert.equal(set.verified, true, JSON.stringify(set));
+    assert.equal(set.read_method, 'ace#getValue');
+    const read = await ok('/v1/editor', { op: 'read' });
+    assert.equal(read.text, 'apples = 2\napples = apples + 8\nprint(apples)');
+  });
+
+  test('a textarea holding old code is replaced, never appended to', async () => {
+    await ok('/v1/navigate', { url: lab + '/course/py-sum', force: true });
+    const first = await ok('/v1/editor', { op: 'set', code: 'print(120+80)' });
+    assert.equal(first.verified, true, JSON.stringify(first));
+    const second = await ok('/v1/editor', { op: 'set', code: 'print("Cookies and juice cost " + str(120+80) + " codycoins")' });
+    assert.equal(second.verified, true, `entry not verified: ${JSON.stringify(second)}`);
+    const read = await ok('/v1/editor', { op: 'read' });
+    assert.equal(read.text, 'print("Cookies and juice cost " + str(120+80) + " codycoins")');
+  });
+
   test('reports a wrong answer as an error, not success', async () => {
     await ok('/v1/navigate', { url: lab + '/editor/textarea', force: true });
     const r = await ok('/v1/editor', { op: 'submit', code: 'print("hi")', submit_target: { role: 'button', name: 'Run' }, result_expect: { text_visible: 'Wrong answer' } });

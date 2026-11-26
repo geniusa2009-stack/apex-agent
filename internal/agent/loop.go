@@ -576,6 +576,19 @@ func (a *Agent) stageVerify(step planner.PlanStep, act ActOutput) VerifyOutput {
 		v.Passed = len(pages) > 0 || len(results) > 0
 		v.Evidence = map[string]any{"pages": len(pages), "results": len(results)}
 		v.Reason = fmt.Sprintf("%d results, %d pages read", len(results), len(pages))
+	case "observed":
+		page, _ := out["page"].(map[string]any)
+		url := ""
+		if page != nil {
+			url = strings.TrimSpace(fmt.Sprint(page["url"]))
+		}
+		v.Passed = page != nil && url != "" && url != "<nil>"
+		v.Evidence = map[string]any{"url": url, "title": page["title"], "state": page["state"], "editors": lenOf(page["editors"]),
+			"controls": lenOf(page["controls"]), "text_chars": len(fmt.Sprint(page["text"]))}
+		v.Reason = fmt.Sprintf("observed %s (%v)", url, page["state"])
+		if !v.Passed {
+			v.Reason = "the browser observation returned no visible page"
+		}
 	case "page_loaded":
 		status := toF(out["status"])
 		url, _ := out["url"].(string)
@@ -596,6 +609,9 @@ func (a *Agent) stageVerify(step planner.PlanStep, act ActOutput) VerifyOutput {
 			v.Reason = "action completed"
 		}
 	default:
+		if qv, ok := verifyQureo(step.Verify.Kind, out); ok {
+			return qv
+		}
 		v.Passed = true
 	}
 	return v
@@ -711,6 +727,9 @@ func (a *Agent) repairFor(cp *Checkpoint, step planner.PlanStep, act ActOutput, 
 	if cp.Repairs >= a.opts.MaxRepairs {
 		return nil, ""
 	}
+	if steps, why := qureoRepair(cp, step, act, ver); steps != nil {
+		return steps, why
+	}
 	u := cp.Understanding
 	switch {
 	case u != nil && u.Intent == planner.IntentCodeProject && ((step.Tool == "workspace.test" && step.Ref == "test" && act.Err == nil) || (step.Tool == "workspace.preview" && act.Err != nil)):
@@ -812,6 +831,9 @@ func (a *Agent) finish(ctx context.Context, t *memory.Task, cp *Checkpoint, star
 	ans, _ := cp.Outputs["answer"]["text"].(string)
 	meta := map[string]any{"failures": cp.Failures, "llm": cp.LLM, "repairs": cp.Repairs, "duration_ms": float64(time.Since(start).Milliseconds()),
 		"intent": t.Intent, "verification": cp.Outputs["answer"]["verification"], "sources": cp.Outputs["answer"]["sources"], "tested": cp.Outputs["answer"]["tested"]}
+	if q, ok := cp.Outputs["answer"]["qureo"].(map[string]any); ok {
+		meta["mode"], meta["qureo"] = "qureo", q
+	}
 	t.Result = ans
 	t.ResultMeta, _ = json.Marshal(meta)
 	if len(cp.Failures) > 0 {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/apex-agent/apex/internal/memory"
 	"github.com/apex-agent/apex/internal/metrics"
 	"github.com/apex-agent/apex/internal/providers"
+	"github.com/apex-agent/apex/internal/qureo"
 	"github.com/apex-agent/apex/internal/research"
 	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
@@ -54,6 +56,9 @@ type Agent struct {
 	browser  *browser.Client
 	retr     *semantic.Retriever
 	opts     Options
+
+	qureoLoop   *QureoLoop
+	qureoStalls int // consecutive cycles that failed without solving anything
 
 	queue   chan string
 	mu      sync.Mutex
@@ -152,16 +157,17 @@ func (a *Agent) watchdog() {
 
 // Deps wires the agent's collaborators.
 type Deps struct {
-	Store     *memory.Store
-	Tools     *tools.Registry
-	LLM       LLM
-	Bus       *events.Bus
-	Metrics   *metrics.Registry
-	Log       *slog.Logger
-	Sandbox   *execution.Sandbox
-	Research  *research.Service
-	Browser   *browser.Client
-	Retriever *semantic.Retriever
+	Store      *memory.Store
+	SessionDir string // where the continuous QUREO session state is kept
+	Tools      *tools.Registry
+	LLM        LLM
+	Bus        *events.Bus
+	Metrics    *metrics.Registry
+	Log        *slog.Logger
+	Sandbox    *execution.Sandbox
+	Research   *research.Service
+	Browser    *browser.Client
+	Retriever  *semantic.Retriever
 }
 
 // New creates an agent and registers agent-level tools (llm.*, memory.lookup, research.gather, answer.compose, task.*).
@@ -198,6 +204,21 @@ func New(d Deps, opts Options) *Agent {
 	}
 	a := &Agent{store: d.Store, tools: d.Tools, llm: d.LLM, bus: d.Bus, metrics: d.Metrics, log: d.Log, sandbox: d.Sandbox,
 		research: d.Research, browser: d.Browser, retr: d.Retriever, opts: opts, queue: make(chan string, 1024), running: map[string]*control{}, queued: map[string]bool{}}
+	// Continuous QUREO mode keeps its session state beside the other agent state, so a restart resumes with the
+	// same record of what was solved and what failed.
+	if d.SessionDir != "" {
+		a.qureoLoop = &QureoLoop{store: qureo.NewSessionStore(filepath.Join(d.SessionDir, "qureo-session.json"))}
+	}
+	if a.qureoLoop != nil {
+		if sess, err := a.qureoLoop.store.Load(); err == nil && sess != nil {
+			if sess.State == qureo.SessionRunning {
+				// A session that was running when the process died did not complete: mark it stopped honestly.
+				sess.Finish(qureo.SessionStopped, "the process restarted while the session was running")
+				_ = a.qureoLoop.store.Save(sess)
+			}
+			a.qureoLoop.sess = sess
+		}
+	}
 	a.registerAgentTools()
 	return a
 }

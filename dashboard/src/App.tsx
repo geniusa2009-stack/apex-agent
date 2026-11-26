@@ -4,7 +4,7 @@ import type { ApexEvent, Task } from './api.ts';
 import { clock, stateName, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 import { Markdown } from './md.tsx';
-import { ActivityLine, InsightsPanel, LiveLog, ProvidersPanel, ResourcesPanel, SemanticSearch, TaskInsight, WorkspacePanel } from './panels.tsx';
+import { ActivityLine, InsightsPanel, LiveLog, ProvidersPanel, QureoPanel, QureoSessionPanel, ResourcesPanel, SemanticSearch, TaskInsight, WorkspacePanel } from './panels.tsx';
 
 const STATUS_ICON: Record<string, string> = {
   pending: '○', in_progress: '◐', succeeded: '●', failed: '✕', skipped: '–', awaiting_approval: '⏸', unknown_outcome: '?',
@@ -254,6 +254,7 @@ export default function App() {
               {llm.length > 0 && (
                 <p className="small">{t(lang, 'provider')}: {llm.map((u) => `${u.provider}/${u.model} (${Math.round(u.latency_ms)}ms)`).join(', ')}</p>
               )}
+              <QureoPanel lang={lang} task={task} />
               <WorkspacePanel lang={lang} task={task} onError={setError} />
               <h3>{t(lang, 'evidence')}</h3>
               <ul className="timeline">
@@ -285,6 +286,7 @@ export default function App() {
             <dt>last error</dt><dd className="wrap">{b.last_error ?? '—'}</dd>
             {b.tabs?.length > 1 && (<><dt>tabs</dt><dd className="wrap">{b.tabs.map((tb: any) => `${tb.active ? '▶ ' : ''}${tb.title || tb.url}`).join(' | ')}</dd></>)}
           </dl>
+          <QureoSessionPanel lang={lang} />
           <h2>{t(lang, 'providers')}</h2>
           <ProvidersPanel lang={lang} data={providers} reload={reloadProviders} />
           <h2>{t(lang, 'resources')}</h2>

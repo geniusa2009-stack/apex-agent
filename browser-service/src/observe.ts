@@ -21,7 +21,7 @@ export type Control = Descriptor & {
   disabled?: boolean; checked?: boolean; required?: boolean; invalid?: boolean; value?: string; options?: string[]; expanded?: boolean;
 };
 
-export type Editor = { type: 'monaco' | 'codemirror6' | 'codemirror5' | 'textarea' | 'contenteditable'; index: number; name: string };
+export type Editor = { type: 'monaco' | 'codemirror6' | 'codemirror5' | 'ace' | 'textarea' | 'contenteditable'; index: number; name: string; locked?: boolean };
 export type Region = { role: string; name: string; controls: number };
 export type Table = { name: string; headers: string[]; rows: string[][]; total_rows: number };
 export type Dialog = { name: string; text: string; buttons: string[] };
@@ -262,14 +262,33 @@ export function collectPage(opts: { maxText: number; maxControls: number; mark?:
   const loading = collectText('[aria-busy=true],[role=progressbar],.spinner,.loading,[class*="spinner"],[class*="loading"]', 5);
   const success = collectText('[role=status],.success,.alert-success,[class*="success"],[data-success]', 5);
 
+  // Editor surfaces need their own visibility test: highlight-over-input widgets (react-simple-code-editor style)
+  // keep the real textarea transparent on top of a rendered <pre>, so opacity must not disqualify it.
+  const visEditor = (el: Element): boolean => {
+    const e = el as HTMLElement;
+    // @ts-ignore checkVisibility is available in Chromium
+    if (e.checkVisibility && !e.checkVisibility()) return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
   const editors: Editor[] = [];
   const push = (type: Editor['type'], list: Element[]) =>
-    list.filter(vis).forEach((el, index) => editors.push({ type, index, name: accName(el) || el.getAttribute('aria-label') || '' }));
+    list.filter(visEditor).forEach((el, index) => {
+      const e: Editor = { type, index, name: accName(el) || el.getAttribute('aria-label') || '' };
+      if (type === 'ace') {
+        // Ace keeps a read-only hidden textarea: the platform locks the whole editor this way after an attempt.
+        // @ts-ignore Ace attaches its public instance to the container element
+        const ed = (el as any).env?.editor;
+        if (ed && typeof ed.getReadOnly === 'function') e.locked = !!ed.getReadOnly();
+      }
+      editors.push(e);
+    });
   push('monaco', Array.from(document.querySelectorAll('.monaco-editor')));
   push('codemirror6', Array.from(document.querySelectorAll('.cm-editor')));
   push('codemirror5', Array.from(document.querySelectorAll('.CodeMirror')));
-  push('textarea', Array.from(document.querySelectorAll('textarea')).filter((t) => !t.closest('.monaco-editor,.CodeMirror,.cm-editor')));
-  push('contenteditable', Array.from(document.querySelectorAll('[contenteditable=""],[contenteditable=true]')).filter((t) => !t.closest('.monaco-editor,.CodeMirror,.cm-editor')));
+  push('ace', Array.from(document.querySelectorAll('.ace_editor')));
+  push('textarea', Array.from(document.querySelectorAll('textarea')).filter((t) => !t.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor')));
+  push('contenteditable', Array.from(document.querySelectorAll('[contenteditable=""],[contenteditable=true]')).filter((t) => !t.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor')));
 
   const root = (document.querySelector('main,[role=main],article') as HTMLElement | null) ?? document.body;
   let text = root ? root.innerText ?? '' : '';

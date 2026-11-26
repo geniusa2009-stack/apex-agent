@@ -117,3 +117,20 @@ export function checkUrl(raw: string): URL {
   if (config.blockedDomains.some((d) => host === d || host.endsWith('.' + d))) throw new ApiError(403, 'blocked_url', `domain ${host} is blocked`);
   return u;
 }
+
+/** A navigation in flight destroys the page's execution context mid-evaluate: that is transient, so retry it. */
+export function isNavigationError(e: unknown): boolean {
+  return /Execution context was destroyed|most likely because of a navigation|Cannot find context|frame was detached/i.test(String((e as Error)?.message ?? e));
+}
+
+/** Run a page read, retrying only while the page is navigating; every other failure surfaces at once. */
+export async function retryOnNavigation<T>(run: () => Promise<T>, settle: () => Promise<void> = async () => {}, attempts = 4): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (attempt >= attempts || !isNavigationError(err)) throw err;
+      await settle();
+    }
+  }
+}

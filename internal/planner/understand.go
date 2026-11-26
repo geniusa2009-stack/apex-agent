@@ -299,6 +299,14 @@ func Understand(text string) *Understanding {
 	}
 	u.URLs = urlRe.FindAllString(text, -1)
 	u.Normalized = NormalizeIntent(prose)
+	// QUREO mode: the trigger command switches to the dedicated solve-and-verify workflow (not chat or explanation).
+	if u.Code == "" && IsQureoCommand(prose) {
+		u.Intent, u.Confidence, u.Qureo = IntentQureo, 0.95, true
+		u.StartCurrent = len(u.URLs) == 0
+		u.Objective = strings.TrimSpace(prose)
+		u.Outcome = "solve the programming exercise on the page: solution entered in the editor, run on the platform, result verified"
+		return u
+	}
 	lp := " " + StripDiacritics(strings.ToLower(prose)) + " " + u.Normalized + " "
 	if traceRe.MatchString(prose) {
 		u.ErrorText = prose

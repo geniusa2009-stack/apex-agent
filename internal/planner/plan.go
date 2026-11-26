@@ -68,6 +68,9 @@ func Build(u *Understanding) *Plan {
 			Purpose: "run the project's tests after the change", Verify: Verify{Kind: "exit_zero"}})
 		add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "project"}, Purpose: "report changed files, diffs and test results", Verify: Verify{Kind: "answer"}})
 
+	case IntentQureo:
+		p.Strategy, p.Summary = qureoPlan(u, add)
+
 	case IntentCodeValidate:
 		p.Strategy, p.Summary = "validate", fmt.Sprintf("Validate %s code statically; no execution.", nz(u.Language, "the"))
 		add(PlanStep{Ref: "val", Tool: "code.validate", Args: map[string]any{"language": nz(u.Language, "python"), "code": u.Code}, Purpose: "syntax validation", Verify: Verify{Kind: "none"}})

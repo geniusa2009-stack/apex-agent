@@ -147,7 +147,7 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	if o.AgentOpt != nil {
 		aopt = *o.AgentOpt
 	}
-	ag := agent.New(agent.Deps{Store: store, Tools: reg, LLM: router, Bus: bus, Metrics: m, Log: log, Sandbox: sandbox, Research: rs, Browser: bc, Retriever: retr}, aopt)
+	ag := agent.New(agent.Deps{Store: store, SessionDir: cfg.DataDir, Tools: reg, LLM: router, Bus: bus, Metrics: m, Log: log, Sandbox: sandbox, Research: rs, Browser: bc, Retriever: retr}, aopt)
 	srv := &api.Server{Agent: ag, Store: store, Router: router, Tools: reg, Browser: bc, Metrics: m, Bus: bus, Log: log, Token: cfg.APIToken,
 		AllowedOrigins: cfg.AllowedOrigins, DashboardDir: cfg.DashboardDir, ChatWait: cfg.ChatWait, Started: time.Now(), Runtimes: cachedRuntimes(sandbox),
 		Retriever: retr, MinFreeDiskMB: cfg.MinFreeDiskMB}

@@ -102,6 +102,9 @@ func systemPrompt(lang string) string {
 }
 
 func (a *Agent) taskLang(ctx context.Context, taskID string) string {
+	if a.store == nil || taskID == "" {
+		return "en"
+	}
 	if t, err := a.store.GetTask(ctx, taskID); err == nil && (t.Lang == "ar" || t.Lang == "en") {
 		return t.Lang
 	}
@@ -557,9 +560,13 @@ func (a *Agent) registerAgentTools() {
 			"approved_result": tools.Any("result of the user-approved action")}),
 		Timeout: 10 * time.Minute, Permission: security.PermBrowser, Idempotent: false, Handler: a.runAutopilot})
 
+	a.registerQureoTools(r)
+
 	r.Register(&tools.Tool{Name: "answer.compose", Description: "Compose the final answer with honest verification status, citations and provenance.",
 		Input: tools.Obj([]string{"kind"}, map[string]*tools.Schema{"kind": tools.Str("", 40)}), Permission: security.PermRead, Idempotent: true,
 		Handler: a.compose})
+
+	a.registerQureoSolver(r)
 
 	r.Register(&tools.Tool{Name: "task.list", Description: "List recent tasks.", Input: tools.Obj(nil, map[string]*tools.Schema{"state": tools.Str("", 100), "limit": tools.Num("", 1, 200)}),
 		Permission: security.PermRead, Idempotent: true,
@@ -621,6 +628,11 @@ func (a *Agent) compose(ctx context.Context, c *tools.Call) (map[string]any, err
 	case "greeting":
 		sb.WriteString(L("Hello! I'm APEX. I can write, run and debug code (Python, Go, JS/TS, C/C++, Dart, SQL, Bash, HTML/CSS), research technical topics with sources, and operate a browser. What would you like to do?",
 			"مرحباً! أنا APEX. أستطيع كتابة الكود وتشغيله وتصحيحه (Python و Go و JS/TS و C/C++ و Dart و SQL و Bash و HTML/CSS)، والبحث في المواضيع التقنية مع ذكر المصادر، والتحكم في المتصفح. بماذا أساعدك؟"))
+	case "qureo":
+		q := composeQureo(cp, ar, &sb)
+		out["qureo"] = q
+		out["tested"] = o["val"]["ok"] == true && o["val"]["tested"] == true
+		out["verification"] = map[string]any{"status": q["status"], "verdict": q["verdict"]}
 	case "validation":
 		v, _ := o["val"]["validation"].(map[string]any)
 		writeValidation(&sb, v, L)

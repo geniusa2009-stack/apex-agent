@@ -93,6 +93,7 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		err = json.Unmarshal(b, &out)
 		return out, err
 	}
+	registerQureoMode(r, d)
 	needQureo := func() error {
 		if d.Qureo == nil || !d.Qureo.Configured() {
 			return errors.New("QUREO curriculum service is not configured")

@@ -32,6 +32,23 @@ func TestCostClassLimit(t *testing.T) {
 	}
 }
 
+func TestQuotaRejectionFallsBackToTheNextProvider(t *testing.T) {
+	// A payment-required rejection (402) is the provider's problem: the request is valid, so the next provider runs.
+	paid := capsMock("paid", Capabilities{Code: 0.95}, MockStep{Err: &Error{Class: ClassQuota, Status: 402, Msg: "PAYMENT_METHOD_REQUIRED"}})
+	local := capsMock("local", Capabilities{Code: 0.6}, MockStep{Text: "from local"})
+	if got := classifyStatus(402); got != ClassQuota {
+		t.Fatalf("classifyStatus(402) = %q, want %q", got, ClassQuota)
+	}
+	r := NewRouter([]Provider{paid, local}, RouterOptions{}, nil, nil, nil)
+	resp, err := r.Chat(context.Background(), req())
+	if err != nil {
+		t.Fatalf("a quota rejection must not abort the chain: %v", err)
+	}
+	if resp.Provider != "local" {
+		t.Fatalf("routed to %q, want the next provider", resp.Provider)
+	}
+}
+
 func TestInvalidRequestIsNotFannedOut(t *testing.T) {
 	a := capsMock("a", Capabilities{Code: 0.9}, MockStep{Err: &Error{Class: ClassBadRequest, Status: 400, Msg: "invalid JSON schema in request"}})
 	b := capsMock("b", Capabilities{Code: 0.8}, MockStep{Text: "b"})

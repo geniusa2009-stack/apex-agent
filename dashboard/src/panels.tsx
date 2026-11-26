@@ -1,7 +1,7 @@
 // Phase-2 dashboard panels: task insight, autopilot trajectory, providers control, resources, insights, memory, history, logs.
-import { useEffect, useState } from 'react';
-import { api } from './api.ts';
-import type { ApexEvent, Task } from './api.ts';
+import { useCallback, useEffect, useState } from 'react';
+import { api, getQureoSession, startQureoSession, stopQureoSession } from './api.ts';
+import type { ApexEvent, QureoSession, Task } from './api.ts';
 import { clock, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 
@@ -238,6 +238,134 @@ export function WorkspacePanel({ lang, task, onError }: { lang: Lang; task: Task
           ))}
         </div>
       ))}
+    </>
+  );
+}
+
+// QureoPanel shows the QUREO exercise workflow: visible page, evidence used, the candidate, its AST status,
+// the provider that produced it, the platform run/result and the verification verdict. Automated completion is
+// labelled separately from human mastery, because an automated run never becomes mastery.
+export function QureoPanel({ lang, task }: { lang: Lang; task: Task }) {
+  const q = task.qureo;
+  if (task.mode !== 'qureo' || !q) return null;
+  const stageClass: Record<string, string> = { done: 'okc', active: 'accc', failed: 'badc', skipped: 'muted', pending: 'muted' };
+  const verifiedClass = q.status === 'SOLVED' ? 'okc' : q.status === 'FAILED' ? 'badc' : 'warnc';
+  return (
+    <>
+      <h3>{t(lang, 'qureo')} <span className={`badge ${verifiedClass}`}>{q.status}</span></h3>
+      <div className="qstages">
+        {q.stages.map((s) => (
+          <span key={s.name} className={`pill ${stageClass[s.status] ?? 'muted'}`} title={s.status}>{s.name}</span>
+        ))}
+      </div>
+      <dl className="kv">
+        {q.url && (<><dt>URL</dt><dd className="small" dir="ltr">{q.title ? `${q.title} — ` : ''}{q.url}</dd></>)}
+        {q.exercise_type && (<><dt>{t(lang, 'qureo')}</dt><dd>{q.exercise_type}</dd></>)}
+        <dt>{t(lang, 'qureoAST')}</dt>
+        <dd>{q.ast === undefined || q.ast === 'null' ? '—' : q.ast} {q.validated !== undefined && <span className={q.validated ? 'okc' : 'badc'}>{q.validated ? '✓' : '✕'}</span>}</dd>
+        <dt>{t(lang, 'provider')}</dt>
+        <dd>{q.provider ? `${q.provider} / ${q.model}` : q.strategy || '—'}
+          {q.fallbacks && q.fallbacks.length > 0 && <div className="muted small">fallbacks: {q.fallbacks.join(' → ')}</div>}
+          {q.strategy && q.provider && <div className="muted small">{q.strategy}</div>}
+        </dd>
+        <dt>{t(lang, 'qureoRun')}</dt><dd>{q.run_status ?? '—'}{q.result ? ` · ${q.result}` : ''}</dd>
+        <dt>{t(lang, 'qureoVerify')}</dt><dd>{q.verification ?? '—'}{q.verified_by ? <span className="muted small"> · {q.verified_by}</span> : null}</dd>
+        <dt>{t(lang, 'qureoRetries')}</dt><dd>{q.retries}{q.failure_reason ? ` · ${q.failure_reason}` : ''}</dd>
+        {q.entry_adapted && (<><dt>{t(lang, 'qureoRun')}</dt><dd className="muted small">entered in the editor's single-line form</dd></>)}
+        <dt>{t(lang, 'qureoAutomated')}</dt><dd>{q.automated_completion ? 'yes' : 'no'} · {t(lang, 'qureoHuman')}: {q.human_mastery ? 'yes' : 'no'}</dd>
+      </dl>
+      {q.prompt && (
+        <>
+          <h3>{t(lang, 'qureoPrompt')}</h3>
+          <p className="qprompt" dir="auto">{q.prompt}</p>
+        </>
+      )}
+      {q.evidence_used && q.evidence_used.length > 0 && (
+        <>
+          <h3>{t(lang, 'qureoEvidence')}</h3>
+          <ul className="timeline">
+            {q.evidence_used.slice(0, 6).map((e: any, i: number) => (
+              <li key={i}><span className="badge">{e.kind}</span> <span dir="auto">{(e.snippet ?? e.count ?? '').toString().slice(0, 240)}</span></li>
+            ))}
+          </ul>
+        </>
+      )}
+      {(q.candidate || q.choice) && (
+        <>
+          <h3>{t(lang, 'qureoCandidate')}</h3>
+          {q.choice ? <p dir="auto"><span className="badge">option</span> {q.choice}</p> :
+            <pre className="code" dir="ltr">{q.candidate}</pre>}
+        </>
+      )}
+      {q.errors && q.errors.length > 0 && (
+        <ul className="timeline">{q.errors.map((e, i) => <li key={i} className="badc">{e}</li>)}</ul>
+      )}
+    </>
+  );
+}
+
+// QureoSessionPanel is the continuous QUREO worker: it shows what the session is doing right now, what it has
+// verified, what failed and exactly why it is blocked. Every number comes from the running session state.
+export function QureoSessionPanel({ lang }: { lang: Lang }) {
+  const [sess, setSess] = useState<QureoSession | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const load = useCallback(() => {
+    getQureoSession().then(setSess).catch((e) => setErr(String(e.message ?? e)));
+  }, []);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 1500);
+    return () => clearInterval(t);
+  }, [load]);
+  const state = sess?.state ?? 'idle';
+  const running = state === 'running';
+  const act = async (fn: () => Promise<QureoSession>) => {
+    setBusy(true);
+    setErr('');
+    try {
+      setSess(await fn());
+    } catch (e: any) {
+      setErr(String(e.message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stateClass = running ? 'accc' : state === 'completed' ? 'okc' : state === 'blocked' ? 'badc' : 'muted';
+  const mins = Math.floor((sess?.duration_ms ?? 0) / 60000);
+  const secs = Math.floor(((sess?.duration_ms ?? 0) % 60000) / 1000);
+  return (
+    <>
+      <h2>{t(lang, 'qureoSession')} <span className={`badge ${stateClass}`}>{state}</span></h2>
+      <div className="row">
+        <button disabled={busy || running} onClick={() => act(() => startQureoSession())}>{t(lang, 'qureoSessionStart')}</button>
+        <button disabled={busy || !running} onClick={() => act(() => stopQureoSession())}>{t(lang, 'qureoSessionStop')}</button>
+      </div>
+      {err && <p className="badc small">{err}</p>}
+      <dl className="kv">
+        <dt>{t(lang, 'qureoSessionStep')}</dt><dd>{sess?.step || '—'}</dd>
+        <dt>URL</dt><dd className="small wrap" dir="ltr">{sess?.url || '—'}</dd>
+        <dt>{t(lang, 'qureo')}</dt><dd className="wrap">{sess?.exercise || '—'}</dd>
+        <dt>{t(lang, 'qureoSessionAttempted')}</dt><dd>{sess?.attempted ?? 0}</dd>
+        <dt>{t(lang, 'qureoSolvedCount')}</dt><dd className="okc">{sess?.solved ?? 0}</dd>
+        <dt>{t(lang, 'qureoFailedCount')}</dt><dd className={sess?.failed ? 'badc' : ''}>{sess?.failed ?? 0}</dd>
+        <dt>{t(lang, 'qureoSkippedCount')}</dt><dd>{sess?.skipped ?? 0}</dd>
+        <dt>{t(lang, 'qureoSessionDuration')}</dt><dd>{mins}m {secs}s</dd>
+        <dt>{t(lang, 'qureoSessionLast')}</dt>
+        <dd className="wrap">{sess?.last_success ? `${sess.last_success.code ?? ''} · ${sess.last_success.verified_by ?? ''}` : '—'}</dd>
+        {(sess?.blocked || sess?.stop_reason) && (<><dt>{t(lang, 'qureoBlocked')}</dt><dd className="wrap badc">{sess.blocked || sess.stop_reason}</dd></>)}
+      </dl>
+      {sess?.failures && sess.failures.length > 0 && (
+        <>
+          <h3>{t(lang, 'qureoFailedCount')}</h3>
+          <ul className="timeline">
+            {sess.failures.slice(-8).map((f, i) => (
+              <li key={i} className="k-error"><span className="stage">#{f.editor_index + 1}</span> <span dir="auto">{f.statement || f.url}</span>
+                <div className="muted small" dir="auto">{f.reason || f.status}</div></li>
+            ))}
+          </ul>
+        </>
+      )}
     </>
   );
 }

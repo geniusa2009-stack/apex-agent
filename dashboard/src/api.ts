@@ -6,6 +6,26 @@ export type Task = {
   created_at: string; updated_at: string; completed_at?: string; heartbeat_at?: string; deadline_at?: string;
   steps?: Step[]; observations?: Observation[];
   display_state?: string; activity?: Activity;
+  mode?: 'qureo'; qureo?: QureoView;
+};
+export type QureoStage = { name: string; status: 'pending' | 'active' | 'done' | 'failed' | 'skipped' };
+export type QureoView = {
+  stage: string; stages: QureoStage[]; action?: string; url?: string; title?: string; prompt?: string; exercise_type?: string;
+  evidence?: Record<string, any>; evidence_used?: any[]; candidate?: string; choice?: string; strategy?: string; ast?: string;
+  validated?: boolean; provider?: string; model?: string; fallbacks?: string[]; run_status?: string; verification?: string;
+  verified_by?: string; entry_adapted?: boolean;
+  retries: number; failure_reason?: string; status: string; result?: string; errors?: string[];
+  automated_completion: boolean; human_mastery: boolean;
+};
+export type QureoOutcome = {
+  url: string; editor_index: number; fingerprint?: string; statement?: string; status: string; code?: string;
+  verified_by?: string; attempts?: number; reason?: string; at?: string;
+};
+export type QureoSession = {
+  id?: string; state: 'running' | 'stopped' | 'completed' | 'blocked' | 'idle'; step?: string; url?: string; lesson?: string;
+  exercise?: string; attempted: number; solved: number; failed: number; skipped: number; cycles?: number; duration_ms?: number;
+  blocked?: string; stop_reason?: string; last_success?: QureoOutcome | null; completed?: QureoOutcome[]; failures?: QureoOutcome[];
+  retries?: Record<string, number>; limits?: Record<string, number>;
 };
 export type Activity = { phase: string; stage?: string; tool?: string; provider?: string; model?: string; attempt?: number; detail?: string; since: string };
 export type Step = { id: string; seq: number; tool: string; purpose: string; status: string; attempts: number; error: string; verification: any; args: any };
@@ -70,4 +90,17 @@ export function connectEvents(onEvent: (e: ApexEvent) => void, onStatus: (connec
     closed = true;
     ws?.close();
   };
+}
+
+// ---- continuous QUREO mode ----
+export function getQureoSession(): Promise<QureoSession> {
+  return api<QureoSession>('/qureo/session');
+}
+
+export function startQureoSession(limits: { max_attempts_per_exercise?: number; max_duration_s?: number; cycle_pause_ms?: number } = {}): Promise<QureoSession> {
+  return api<QureoSession>('/qureo/session/start', { method: 'POST', body: limits });
+}
+
+export function stopQureoSession(reason = 'stopped from the dashboard'): Promise<QureoSession> {
+  return api<QureoSession>('/qureo/session/stop', { method: 'POST', body: { reason } });
 }

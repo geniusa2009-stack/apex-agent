@@ -138,9 +138,12 @@ const (
 	ClassTimeout    = "timeout"
 	ClassServer     = "server"
 	ClassBadRequest = "bad_request"
-	ClassNetwork    = "network"
-	ClassEmpty      = "empty_response"
-	ClassCancelled  = "cancelled"
+	// ClassQuota is a provider-side refusal (payment required, credits exhausted): the request is fine, so the
+	// router moves on to the next configured provider instead of aborting the whole chain.
+	ClassQuota     = "quota"
+	ClassNetwork   = "network"
+	ClassEmpty     = "empty_response"
+	ClassCancelled = "cancelled"
 )
 
 // Error is a classified provider error.
@@ -186,6 +189,8 @@ func classifyStatus(status int) string {
 		return ClassRateLimit
 	case status == 401 || status == 403:
 		return ClassAuth
+	case status == 402:
+		return ClassQuota
 	case status == 408 || status == 504:
 		return ClassTimeout
 	case status >= 500:

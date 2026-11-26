@@ -2,6 +2,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { act, editor, extract, history, navigate, observe, screenshot, tabs, visualOp } from './actions.ts';
+import { section } from './section.ts';
 import { BrowserRuntime } from './runtime.ts';
 import { ApiError, classify, config } from './util.ts';
 
@@ -36,6 +37,7 @@ export function createApp(rt: BrowserRuntime): Server {
     'POST /v1/history': (b) => history(rt, b),
     'POST /v1/tabs': (b) => tabs(rt, b),
     'POST /v1/extract': (b) => extract(rt, b),
+    'POST /v1/section': (b) => section(rt, b),
     'POST /v1/visual': (b) => visualOp(rt, b),
     'GET /v1/health': async () => rt.status(),
     'GET /v1/metrics': async () => ({ metrics: rt.metrics.snapshot() }),

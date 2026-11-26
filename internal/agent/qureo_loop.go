@@ -1,0 +1,739 @@
+package agent
+
+// Continuous QUREO mode: a supervised session that keeps solving the exercises it finds, across exercises and
+// lessons, until it is stopped, nothing unfinished is reachable, or a real blocker stops it. It reuses the same
+// browser controller and the same QUREO tools as a single exercise; it never opens a second browser and never
+// records anything the platform did not show.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/apex-agent/apex/internal/qureo"
+	"github.com/apex-agent/apex/internal/tools"
+)
+
+// nextLessonRe matches the platform's own link to the following lesson.
+var nextLessonRe = regexp.MustCompile(`(?i)(الانتقال إلى الدرس التالي|الدرس التالي|next lesson|次のレッスン)`)
+
+// QureoLoop owns the running session (at most one at a time).
+type QureoLoop struct {
+	mu     sync.Mutex
+	sess   *qureo.Session
+	store  *qureo.SessionStore
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// QureoSessionView returns the current (or last) session snapshot.
+func (a *Agent) QureoSessionView() *qureo.Session {
+	if a.qureoLoop == nil {
+		return nil
+	}
+	a.qureoLoop.mu.Lock()
+	defer a.qureoLoop.mu.Unlock()
+	if a.qureoLoop.sess == nil {
+		return nil
+	}
+	s := *a.qureoLoop.sess
+	return &s
+}
+
+// StartQureoSession begins continuous solving. It refuses while another session is running.
+func (a *Agent) StartQureoSession(limits qureo.Limits) (*qureo.Session, error) {
+	if a.qureoLoop == nil {
+		return nil, errors.New("continuous QUREO mode is not configured")
+	}
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sess != nil && l.sess.State == qureo.SessionRunning {
+		cp := *l.sess
+		return &cp, nil
+	}
+	sess := qureo.NewSession(limits)
+	ctx, cancel := context.WithCancel(a.baseCtx)
+	l.sess, l.cancel, l.done = sess, cancel, make(chan struct{})
+	a.saveQureoSession(sess)
+	a.publish("qureo.session", "", a.qureoSessionData(sess))
+	go a.runQureoSession(ctx, sess, l.done)
+	cp := *sess
+	return &cp, nil
+}
+
+// StopQureoSession stops the running session at the next safe point.
+func (a *Agent) StopQureoSession(reason string) *qureo.Session {
+	if a.qureoLoop == nil {
+		return nil
+	}
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sess == nil {
+		return nil
+	}
+	if reason == "" {
+		reason = "stopped by the user"
+	}
+	l.sess.Finish(qureo.SessionStopped, reason)
+	if l.cancel != nil {
+		l.cancel()
+	}
+	a.saveQureoSession(l.sess)
+	a.publish("qureo.session", "", a.qureoSessionData(l.sess))
+	cp := *l.sess
+	return &cp
+}
+
+func (a *Agent) saveQureoSession(s *qureo.Session) {
+	if a.qureoLoop == nil {
+		return
+	}
+	if err := a.qureoLoop.store.Save(s); err != nil {
+		a.log.Warn("save qureo session", "err", err)
+	}
+}
+
+func (a *Agent) qureoSessionData(s *qureo.Session) map[string]any {
+	return map[string]any{"id": s.ID, "state": s.State, "step": s.Step, "url": s.CurrentURL, "lesson": s.Lesson,
+		"exercise": s.Exercise, "attempted": s.Attempted, "solved": s.Solved, "failed": s.Failed, "skipped": s.Skipped,
+		"cycles": s.Cycles, "duration_ms": s.DurationMS, "blocked": s.Blocked, "stop_reason": s.StopReason,
+		"last_success": s.LastSuccess}
+}
+
+// setStep records the step the session is on and publishes it.
+func (a *Agent) qureoSetStep(s *qureo.Session, step string) {
+	l := a.qureoLoop
+	l.mu.Lock()
+	s.Step = step
+	s.Touch()
+	a.saveQureoSession(s)
+	l.mu.Unlock()
+	a.publish("qureo.session", "", a.qureoSessionData(s))
+}
+
+// call runs one QUREO tool inside the session and returns its output.
+func (a *Agent) qureoCall(ctx context.Context, s *qureo.Session, name string, args map[string]any) (map[string]any, error) {
+	out, err := a.tools.Execute(ctx, name, &tools.Call{TaskID: "qureo-session:" + s.ID, Args: args})
+	if err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// sessionResult is the outcome of solving one exercise inside a session.
+type sessionResult struct {
+	outcome qureo.Outcome
+	err     error
+	blocked string
+}
+
+// runQureoSession is the continuous loop.
+func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan struct{}) {
+	defer close(done)
+	deadline := time.Now().Add(time.Duration(s.Limits.MaxDurationSec) * time.Second)
+	for {
+		if ctx.Err() != nil {
+			a.qureoFinish(s, qureo.SessionStopped, "stopped")
+			return
+		}
+		if time.Now().After(deadline) {
+			a.qureoFinish(s, qureo.SessionStopped, fmt.Sprintf("reached the session duration limit (%ds)", s.Limits.MaxDurationSec))
+			return
+		}
+		l := a.qureoLoop
+		l.mu.Lock()
+		cycles := s.Cycles
+		l.mu.Unlock()
+		_ = cycles
+
+		page, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 20000.0})
+		if err != nil {
+			if ctx.Err() != nil {
+				a.qureoFinish(s, qureo.SessionStopped, "stopped")
+				return
+			}
+			if a.qureoRecover(ctx, err) {
+				continue
+			}
+			a.qureoFinish(s, qureo.SessionBlocked, "cannot observe the QUREO page: "+err.Error())
+			return
+		}
+		pg, _ := page["page"].(map[string]any)
+		url := fmt.Sprint(pg["url"])
+		editors, _ := pg["editors"].([]any)
+		l.mu.Lock()
+		s.Cycles++
+		s.CurrentURL = url
+		s.Touch()
+		l.mu.Unlock()
+		a.publish("qureo.session", "", a.qureoSessionData(s))
+
+		if len(editors) == 0 {
+			if a.qureoAdvance(ctx, s) {
+				continue
+			}
+			a.qureoFinish(s, qureo.SessionCompleted, "no exercise is visible on this page and no next lesson is reachable")
+			return
+		}
+		idx := a.qureoNextExercise(s, url, len(editors))
+		if idx < 0 {
+			if a.qureoAdvance(ctx, s) {
+				continue
+			}
+			a.qureoFinish(s, qureo.SessionCompleted, "every exercise on this page is finished or out of attempts, and no next lesson is reachable")
+			return
+		}
+		res := a.qureoSolveOne(ctx, s, url, idx)
+		switch {
+		case res.err != nil && ctx.Err() != nil:
+			a.qureoFinish(s, qureo.SessionStopped, "stopped")
+			return
+		case res.err != nil:
+			if a.qureoRecover(ctx, res.err) {
+				continue
+			}
+			a.qureoFinish(s, qureo.SessionBlocked, fmt.Sprintf("exercise %d on %s could not be attempted: %v", idx, url, res.err))
+			return
+		}
+		l.mu.Lock()
+		// Any handled exercise (solved, failed or skipped) is progress; only unbroken failure cycles are a stall.
+		a.qureoStalls = 0
+		pause := time.Duration(s.Limits.CyclePauseMS) * time.Millisecond
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
+		}
+	}
+}
+
+// qureoFinish ends the session and persists it.
+func (a *Agent) qureoFinish(s *qureo.Session, state, reason string) {
+	l := a.qureoLoop
+	l.mu.Lock()
+	s.Finish(state, reason)
+	a.saveQureoSession(s)
+	l.mu.Unlock()
+	a.publish("qureo.session", "", a.qureoSessionData(s))
+}
+
+// qureoRecover reconnects the browser after a recoverable connection failure.
+func (a *Agent) qureoRecover(ctx context.Context, err error) bool {
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "connect") && !strings.Contains(msg, "disconnected") && !strings.Contains(msg, "closed") && !strings.Contains(msg, "econnrefused") {
+		return false
+	}
+	if a.browser == nil {
+		return false
+	}
+	if _, rerr := a.browser.Do(ctx, "/v1/control", map[string]any{"op": "reconnect"}); rerr != nil {
+		a.log.Warn("qureo session: browser reconnect failed", "err", rerr)
+		return false
+	}
+	time.Sleep(time.Second)
+	return true
+}
+
+// qureoNextExercise returns the position of the first exercise on this page that still has attempts left, or -1.
+func (a *Agent) qureoNextExercise(s *qureo.Session, url string, editors int) int {
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := 0; i < editors; i++ {
+		key := qureo.Key(url, i)
+		if s.IsCompleted(key) || s.Exhausted(key) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// qureoAdvance navigates to the next lesson when the current page is finished.
+func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
+	a.qureoSetStep(s, "Navigating to the next lesson")
+	// The next-lesson link lives at the end of the lesson: walk down to it before looking, otherwise it is not mounted.
+	var pg map[string]any
+	name, role, before := "", "", ""
+	for attempt := 0; attempt < 6; attempt++ {
+		page, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 8000.0})
+		if err != nil {
+			return false
+		}
+		pg, _ = page["page"].(map[string]any)
+		before = fmt.Sprint(pg["url"])
+		ctrls, _ := pg["controls"].([]any)
+		for _, raw := range ctrls {
+			c, _ := raw.(map[string]any)
+			n := strings.TrimSpace(fmt.Sprint(c["name"]))
+			if nextLessonRe.MatchString(n) {
+				name, role = n, fmt.Sprint(c["role"])
+				break
+			}
+		}
+		if name != "" {
+			break
+		}
+		if _, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "scroll", "value": 900.0}); err != nil {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	if name == "" {
+		return false
+	}
+	target := map[string]any{"name": name}
+	if role != "" {
+		target["role"] = role
+	}
+	if _, err := a.qureoCall(ctx, s, "browser.act", map[string]any{"action": "click", "target": target}); err != nil {
+		return false
+	}
+	// Wait for the next page, boundedly.
+	for i := 0; i < 40; i++ {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(400 * time.Millisecond):
+		}
+		p, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "compact", "max_text": 1000.0})
+		if err != nil {
+			continue
+		}
+		if q, _ := p["page"].(map[string]any); fmt.Sprint(q["url"]) != before {
+			return true
+		}
+	}
+	return false
+}
+
+// qureoToolErr classifies a tool failure that is worth retrying: timeouts, elements not found and a page that is
+// still settling are transient, while a real refusal is not.
+func qureoToolErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"timeout", "not found", "ambiguous", "detached", "not visible", "intercepted", "execution context", "temporarily"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// qureoRetry retries a transient browser failure a bounded number of times before giving up.
+func (a *Agent) qureoRetry(ctx context.Context, s *qureo.Session, name string, args map[string]any) (map[string]any, error) {
+	var out map[string]any
+	var err error
+	for attempt := 1; ; attempt++ {
+		out, err = a.qureoCall(ctx, s, name, args)
+		if err == nil || attempt >= 3 || !qureoToolErr(err) || ctx.Err() != nil {
+			return out, err
+		}
+		a.log.Warn("qureo session: retrying a transient failure", "tool", name, "attempt", attempt, "err", err)
+		select {
+		case <-ctx.Done():
+			return out, err
+		case <-time.After(time.Duration(attempt) * 700 * time.Millisecond):
+		}
+	}
+}
+
+// qureoSolveOne runs the single-exercise pipeline, with bounded repair, and records the outcome.
+func (a *Agent) qureoSolveOne(ctx context.Context, s *qureo.Session, url string, idx int) sessionResult {
+	key := qureo.Key(url, idx)
+	step := func(name string) { a.qureoSetStep(s, name) }
+
+	step(fmt.Sprintf("Reading exercise %d", idx+1))
+	read, err := a.qureoCall(ctx, s, "qureo.read_exercise", map[string]any{"editor_index": float64(idx)})
+	if err != nil {
+		return sessionResult{err: err}
+	}
+	ex, _ := read["exercise"].(map[string]any)
+	if ex["is_exercise"] != true {
+		a.qureoRecordSkipped(s, url, idx, "no exercise in this section")
+		return sessionResult{}
+	}
+	kind := "code"
+	if fmt.Sprint(ex["exercise_type"]) == "multiple_choice" {
+		kind = "choice"
+	}
+	l := a.qureoLoop
+	l.mu.Lock()
+	s.Exercise = shortExercise(ex)
+	l.mu.Unlock()
+
+	// No expected result is visible in the statement: open the exercise's own example panel and use what it reveals.
+	revealed := ""
+	if typed := decodeExercise(ex); len(qureo.ExpectedPrintedTexts(typed)) == 0 && len(typed.Examples) == 0 {
+		if ex2, expected, ok := a.qureoRevealExample(ctx, s, idx, ex); ok {
+			ex, revealed = ex2, expected
+		}
+	}
+	// Already finished before this session touched it: the result area shows the expected output and we have not run
+	// anything here yet. Once this session has attempted the exercise, its result area is our own output.
+	l.mu.Lock()
+	untouched := s.Retries[key] == 0
+	l.mu.Unlock()
+	if untouched {
+		if shown := qureo.ConsoleShowsExpected(fmt.Sprint(read["section_text"]), qureo.ExpectedPrintedTexts(decodeExercise(ex))); shown != "" {
+			a.qureoMarkAlreadyDone(s, url, idx, ex, shown)
+			return sessionResult{}
+		}
+	}
+	// The doctrine decides what this section needs: solve it, run the shown program unchanged, or leave it alone.
+	policy := readPolicy(read)
+	switch policy.Action {
+	case qureo.ActSkip:
+		a.qureoRecordSkipped(s, url, idx, fmt.Sprintf("%s (%s)", policy.Reason, policy.Kind))
+		return sessionResult{}
+	case qureo.ActRunAsIs, qureo.ActShowError:
+		return a.qureoRunShownProgram(ctx, s, url, idx, ex, read, policy)
+	case qureo.ActFillBlanks:
+		return a.qureoFillBlanksAndRun(ctx, s, url, idx, ex, read)
+	}
+
+	var last map[string]any
+	attempts := 0
+	for {
+		if ctx.Err() != nil {
+			return sessionResult{err: ctx.Err()}
+		}
+		l.mu.Lock()
+		attempts = s.Attempt(key)
+		l.mu.Unlock()
+		if attempts > s.Limits.MaxAttemptsPerExercise {
+			a.qureoRecordFailed(s, url, idx, last, fmt.Sprintf("no verified solution after %d attempts", s.Limits.MaxAttemptsPerExercise))
+			return sessionResult{}
+		}
+
+		step(fmt.Sprintf("Solving (attempt %d)", attempts))
+		solveArgs := map[string]any{"exercise": ex, "attempt": float64(attempts - 1)}
+		if last != nil {
+			solveArgs["feedback"] = last["feedback"]
+			solveArgs["previous"] = last["code"]
+			// Repair only makes sense against what was tried, so the previous candidate is always named.
+			if fb := fmt.Sprint(last["feedback"]); fb == "" || fb == "<nil>" {
+				solveArgs["feedback"] = fmt.Sprint(last["status"])
+			}
+		}
+		cand, err := a.qureoCall(ctx, s, "qureo.solve", solveArgs)
+		if err != nil {
+			if ctx.Err() != nil {
+				return sessionResult{err: err}
+			}
+			// No further grounded candidate (for example the model repeated an identical program): that is this
+			// exercise's outcome, not the session's end.
+			a.qureoRecordFailed(s, url, idx, last, "no further grounded candidate: "+err.Error())
+			return sessionResult{}
+		}
+		code := fmt.Sprint(cand["code"])
+		if kind == "choice" {
+			code = fmt.Sprint(cand["choice"])
+		}
+		if strings.TrimSpace(code) == "" {
+			a.qureoRecordFailed(s, url, idx, last, "the solver produced no candidate")
+			return sessionResult{}
+		}
+
+		step("Validating the candidate")
+		val, err := a.qureoCall(ctx, s, "qureo.validate", map[string]any{"code": code, "exercise": ex, "kind": kind, "language": fmt.Sprint(ex["language"])})
+		if err != nil {
+			return sessionResult{err: err}
+		}
+		ok := val["ok"] == true || val["ast_ok"] == true
+		if !ok {
+			last = map[string]any{"code": code, "status": "INVALID", "feedback": fmt.Sprint(val["feedback"])}
+			continue
+		}
+
+		step("Entering it in the editor")
+		fillArgs := map[string]any{"code": code, "kind": kind, "editor": ex["editor"], "language": fmt.Sprint(ex["language"])}
+		if kind == "choice" {
+			fillArgs["choice"] = code
+		}
+		fill, err := a.qureoRetry(ctx, s, "qureo.fill_editor", fillArgs)
+		if err != nil {
+			if ctx.Err() != nil {
+				return sessionResult{err: err}
+			}
+			last = map[string]any{"code": code, "status": "NOT_ENTERED", "feedback": err.Error()}
+			continue
+		}
+		if fill["verified"] != true {
+			last = map[string]any{"code": code, "status": "NOT_ENTERED", "feedback": fmt.Sprint(fill["attempts"])}
+			continue
+		}
+
+		step("Running it on the platform")
+		runArgs := map[string]any{"code": code, "kind": kind, "editor_check": fill, "control": ex["run_control"]}
+		if kind == "choice" {
+			runArgs["choice"] = code
+		}
+		run, err := a.qureoRetry(ctx, s, "qureo.run", runArgs)
+		if err != nil {
+			var need *tools.ErrApprovalRequired
+			if errors.As(err, &need) || strings.Contains(err.Error(), "approval") {
+				a.qureoRecordSkipped(s, url, idx, "the only execution control submits the answer and needs the user's approval")
+				return sessionResult{}
+			}
+			if ctx.Err() != nil {
+				return sessionResult{err: err}
+			}
+			// The control did not respond: this attempt failed, the next one may not.
+			last = map[string]any{"code": code, "status": "NOT_RUN", "feedback": err.Error()}
+			continue
+		}
+
+		step("Verifying the platform's result")
+		ver, err := a.qureoRetry(ctx, s, "qureo.verify", map[string]any{"code": code, "kind": kind, "run": run, "fill": fill, "exercise": ex})
+		if err != nil {
+			if ctx.Err() != nil {
+				return sessionResult{err: err}
+			}
+			last = map[string]any{"code": code, "status": "UNVERIFIED", "feedback": err.Error()}
+			continue
+		}
+		if fmt.Sprint(ver["status"]) == "SOLVED" {
+			if _, err := a.qureoCall(ctx, s, "qureo.record_attempt", map[string]any{"check": ver, "exercise": ex, "code": code, "kind": kind,
+				"duration_ms": run["wait_ms"], "strategy": fmt.Sprint(cand["strategy"]), "provider": cand["provider"]}); err != nil {
+				a.log.Warn("qureo session: record attempt", "err", err)
+			}
+			l.mu.Lock()
+			reason := ""
+			if revealed != "" {
+				reason = "verified against the expected result revealed from the exercise's example panel: " + revealed
+			}
+			s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]), Statement: shortStatement(ex),
+				Code: code, VerifiedBy: fmt.Sprint(ver["verified_by"]), Attempts: attempts, Reason: reason})
+			a.saveQureoSession(s)
+			l.mu.Unlock()
+			a.publish("qureo.session", "", a.qureoSessionData(s))
+			return sessionResult{}
+		}
+		// The platform ran the program but showed no verdict and the page carries no expected result to compare
+		// with: a different candidate cannot change that, so the exercise is recorded honestly instead of retried.
+		if st := fmt.Sprint(ver["status"]); st == "ATTEMPTED" || st == "UNVERIFIED" {
+			// Nothing about a different candidate could change this, so the exercise is closed for this session.
+			a.qureoRecordFailed(s, url, idx, map[string]any{"code": code, "status": st, "feedback": fmt.Sprint(ver["feedback"])},
+				"the platform showed no pass or fail and the page shows no expected result to compare the output with")
+			return sessionResult{}
+		}
+		last = map[string]any{"code": code, "status": fmt.Sprint(ver["status"]), "feedback": fmt.Sprint(ver["feedback"])}
+	}
+}
+
+// qureoRecordFailed records a failure with the evidence that explains it.
+func (a *Agent) qureoRecordFailed(s *qureo.Session, url string, idx int, last map[string]any, reason string) {
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	// A recorded failure ends this exercise for the session: it is never picked again in a later cycle.
+	s.Retries[qureo.Key(url, idx)] = s.Limits.MaxAttemptsPerExercise
+	code, verified := "", ""
+	attempts := s.Retries[qureo.Key(url, idx)]
+	if last != nil {
+		code = fmt.Sprint(last["code"])
+		if fb := fmt.Sprint(last["feedback"]); fb != "" && fb != "<nil>" {
+			reason = reason + ": " + fb
+		}
+	}
+	if r, _ := last["verified_by"].(string); r != "" {
+		verified = r
+	}
+	s.RecordFailure(qureo.Outcome{URL: url, EditorIndex: idx, Status: "FAILED", Code: code, VerifiedBy: verified, Attempts: attempts, Reason: shortReason(reason)})
+	a.saveQureoSession(s)
+	a.publish("qureo.session", "", a.qureoSessionData(s))
+}
+
+// qureoRevealExample opens the exercise's own example panel and returns the exercise with the revealed expected
+// result attached. ok is false when the page shows no panel or nothing readable inside it.
+func (a *Agent) qureoRevealExample(ctx context.Context, s *qureo.Session, idx int, ex map[string]any) (map[string]any, string, bool) {
+	a.qureoSetStep(s, "Opening the example result panel")
+	out, err := a.qureoTool(ctx, s, "qureo.reveal_example", map[string]any{"editor_index": float64(idx), "exercise": ex})
+	if err != nil || out == nil || out["found"] != true {
+		return ex, "", false
+	}
+	expected, _ := out["expected"].([]any)
+	if len(expected) == 0 {
+		return ex, "", false
+	}
+	merged := make([]any, 0, len(expected))
+	first := ""
+	for _, raw := range expected {
+		e, _ := raw.(map[string]any)
+		item := map[string]any{"input": fmt.Sprint(e["input"]), "output": fmt.Sprint(e["output"])}
+		merged = append(merged, item)
+		if first == "" {
+			first = fmt.Sprint(e["output"])
+		}
+	}
+	exCopy := make(map[string]any, len(ex)+1)
+	for k, v := range ex {
+		exCopy[k] = v
+	}
+	exCopy["examples"] = merged
+	exCopy["expected_source"] = "exercise example panel"
+	a.publish("qureo.session", "", map[string]any{"event": "example_revealed", "expected": first, "editor_index": idx})
+	return exCopy, first, true
+}
+
+// qureoTool runs a tool without the retry wrapper used for browser actions.
+func (a *Agent) qureoTool(ctx context.Context, s *qureo.Session, name string, args map[string]any) (map[string]any, error) {
+	return a.qureoCall(ctx, s, name, args)
+}
+
+// readPolicy reads the doctrine decision a section carries.
+func readPolicy(read map[string]any) qureo.SectionPolicy {
+	p, _ := read["policy"].(map[string]any)
+	return qureo.SectionPolicy{Kind: qureo.ExerciseKind(fmt.Sprint(p["kind"])), Action: qureo.SectionAction(fmt.Sprint(p["action"])), Reason: fmt.Sprint(p["reason"])}
+}
+
+// qureoFillBlanksAndRun fills the exercise's visible blank inputs from its own shown program and runs it. It never
+// guesses: when the page does not determine the value, the exercise is recorded and the session moves on.
+func (a *Agent) qureoFillBlanksAndRun(ctx context.Context, s *qureo.Session, url string, idx int, ex, read map[string]any) sessionResult {
+	a.qureoSetStep(s, "Filling the visible blanks")
+	out, err := a.qureoTool(ctx, s, "qureo.fill_blanks", map[string]any{"editor_index": float64(idx), "exercise": ex})
+	if err != nil {
+		if ctx.Err() != nil {
+			return sessionResult{err: err}
+		}
+		a.qureoRecordFailed(s, url, idx, nil, "the blank inputs could not be filled: "+err.Error())
+		return sessionResult{}
+	}
+	if out["filled"] != true {
+		a.qureoRecordSkipped(s, url, idx, fmt.Sprint(out["reason"]))
+		return sessionResult{}
+	}
+	res := a.qureoRunShownProgram(ctx, s, url, idx, ex, read, qureo.SectionPolicy{Kind: qureo.KindFillBlanks, Action: qureo.ActRunAsIs,
+		Reason: "the blanks were filled from the page's own program"})
+	return res
+}
+
+// qureoRunShownProgram executes the program the page already holds, without rewriting it: a read-only example run, or
+// an exercise that asks for the error in the shown program. The platform's own response is the evidence.
+func (a *Agent) qureoRunShownProgram(ctx context.Context, s *qureo.Session, url string, idx int, ex, read map[string]any, policy qureo.SectionPolicy) sessionResult {
+	a.qureoSetStep(s, "Running the program as shown")
+	shown := fmt.Sprint(read["section_text"])
+	// Nothing is entered, so the fill proof is "the page's own content": the empty program's hash is what ran.
+	fill := map[string]any{"verified": true, "code_hash": qureo.CodeHash(""), "kind": "code", "editor": ex["editor"], "unchanged": true}
+	run, err := a.qureoRetry(ctx, s, "qureo.run", map[string]any{"code": "", "kind": "code", "editor_check": fill,
+		"control": ex["run_control"], "timeout_s": 45.0})
+	if err != nil {
+		if ctx.Err() != nil {
+			return sessionResult{err: err}
+		}
+		a.qureoRecordFailed(s, url, idx, nil, "the shown program could not be run: "+err.Error())
+		return sessionResult{}
+	}
+	ev, _ := run["evidence"].(map[string]any)
+	lines := stringSlice(ev["new_lines"])
+	errors := stringSlice(ev["new_errors"])
+	if policy.Action == qureo.ActShowError {
+		shownError := ""
+		for _, l := range append(append([]string{}, lines...), errors...) {
+			if qureo.IsErrorLine(l) {
+				shownError = l
+				break
+			}
+		}
+		if shownError != "" {
+			l := a.qureoLoop
+			l.mu.Lock()
+			s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]), Statement: shortStatement(ex),
+				Code: "(shown program, unchanged)", VerifiedBy: "platform_error_demonstration", Attempts: 1,
+				Reason: "the platform displayed the error the exercise asks to find: " + shownError})
+			a.saveQureoSession(s)
+			l.mu.Unlock()
+			a.publish("qureo.session", "", a.qureoSessionData(s))
+			return sessionResult{}
+		}
+		a.qureoRecordFailed(s, url, idx, nil, "the shown program produced no visible error to confirm the demonstration")
+		return sessionResult{}
+	}
+	// A read-only example run is complete when the result area shows the exercise's expected output.
+	if expected := qureo.ConsoleShowsExpected(shown, qureo.ExpectedPrintedTexts(decodeExercise(ex))); expected != "" {
+		l := a.qureoLoop
+		l.mu.Lock()
+		s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]), Statement: shortStatement(ex),
+			Code: "(shown program, unchanged)", VerifiedBy: "platform_result_of_shown_program", Attempts: 1, Reason: "the platform shows " + expected})
+		a.saveQureoSession(s)
+		l.mu.Unlock()
+		a.publish("qureo.session", "", a.qureoSessionData(s))
+		return sessionResult{}
+	}
+	a.qureoRecordFailed(s, url, idx, nil, fmt.Sprintf("the shown program ran but the result area does not show an expected output (%v)", lines))
+	return sessionResult{}
+}
+
+func stringSlice(v any) []string {
+	a, _ := v.([]any)
+	out := make([]string, 0, len(a))
+	for _, x := range a {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// qureoMarkAlreadyDone records an exercise whose result the platform already displays.
+func (a *Agent) qureoMarkAlreadyDone(s *qureo.Session, url string, idx int, ex map[string]any, shown string) {
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s.Skipped++
+	s.Completed = append(s.Completed, qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]),
+		Statement: shortStatement(ex), Status: "ALREADY_COMPLETED", VerifiedBy: "platform_console_shows_result",
+		Reason: "the platform already shows " + shown + " for this exercise", At: time.Now().UTC()})
+	s.Touch()
+	a.saveQureoSession(s)
+	a.publish("qureo.session", "", a.qureoSessionData(s))
+}
+
+// qureoRecordSkipped records an exercise the session deliberately did not run.
+func (a *Agent) qureoRecordSkipped(s *qureo.Session, url string, idx int, reason string) {
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s.RecordSkipped(qureo.Outcome{URL: url, EditorIndex: idx, Reason: reason})
+	// A skipped exercise must not be retried in a tight loop either.
+	s.Retries[qureo.Key(url, idx)] = s.Limits.MaxAttemptsPerExercise
+	a.saveQureoSession(s)
+	a.publish("qureo.session", "", a.qureoSessionData(s))
+}
+
+func shortStatement(ex map[string]any) string {
+	s := strings.Join(strings.Fields(fmt.Sprint(ex["statement"])), " ")
+	if len([]rune(s)) > 160 {
+		s = string([]rune(s)[:160]) + "…"
+	}
+	return s
+}
+
+func shortExercise(ex map[string]any) string {
+	first := shortStatement(ex)
+	if i := strings.IndexAny(first, "\n"); i > 0 {
+		first = first[:i]
+	}
+	return first
+}
+
+func shortReason(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len([]rune(s)) > 300 {
+		s = string([]rune(s)[:300]) + "…"
+	}
+	return s
+}
