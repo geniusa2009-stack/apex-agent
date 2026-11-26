@@ -1,6 +1,6 @@
 # APEX — QUREO autonomous worker: status
 
-Updated: 2026-11-26 (milestone 5)
+Updated: 2026-11-26 (milestone 6)
 
 ## What runs today
 
@@ -185,6 +185,30 @@ graded mid-course test as the learner's.
 Everything reachable is therefore done: chapter 4's lessons read PERFECT/CLEAR/finished, chapter 5 states
 "يتم فتح الدروس عند التقدم في الفصول", and the lecture says seven correct answers on the mid-course test unlock the
 next lesson. That test is the only route onward, and it is the learner's.
+
+## Milestone 6: assessments worked on the learner's explicit authorisation
+
+The doctrine carries a new rule, `assessment-authorized`, attributed to the learner's directive of 2026-11-26: graded
+assessments may be worked when the learner has authorised it, a graded result is never recorded as human mastery, and
+the platform's own controls do the submitting. `docs/QUREO_DOCTRINE.md` states the same.
+
+What is built:
+
+- `browser.quiz` (browser service, `POST /v1/quiz`) reads an assessment screen — the numbered question, every option
+  with the label the platform gave it and whether it is selected, and the control that moves on — and selects an
+  option through its own label, reading the selection back before believing it. Live: option 4 of question 1 was
+  selected and verified (`checked: true`), and the platform advanced to question 2.
+- The session recognises a test page from its own numbered question (`qureo.PageIsAssessment`), not from a URL, and
+  routes it to `qureoTakeAssessment`, which starts the test, answers choice questions through `qureo.solve`
+  (deterministic where the visible material settles it, model otherwise), and answers code questions through the same
+  read → solve → validate → enter → run → verify pipeline.
+- `qureo.IsAssessmentLabel` keeps graded tests out of the lesson-card walk; the assessment is entered deliberately.
+- An outcome is recorded as `ASSESSMENT_WORKED` with the platform result and the line "not human mastery".
+
+Live state of the mid-course test at `/chapter/511004/test`: question 1 answered and accepted, question 2 (a code
+question, "اطبع hello") still open. The choice path works end to end; the code-question path inside a test is the
+current defect — the session falls through to the ordinary exercise path on that screen instead of staying with the
+assessment, so the question is not completed and the test stops there. That is the next fix.
 
 ## Known limits and next tasks
 

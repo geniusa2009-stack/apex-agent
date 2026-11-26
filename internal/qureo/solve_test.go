@@ -330,3 +330,19 @@ func TestDeterministicUpdatesAVariableAcrossSteps(t *testing.T) {
 		}
 	}
 }
+
+// Assessment questions are answered only when the visible material settles the choice.
+func TestDeterministicChoiceFromVisibleMaterial(t *testing.T) {
+	ex := PageExercise{IsExercise: true, ExerciseType: "multiple_choice", Language: "python",
+		Statement: "سؤال1\nاختر البرنامج الصحيح لطباعة \"Hello\" في وحدة التحكم.",
+		Choices: []Choice{{Role: "radio", Name: "print(Hello)"}, {Role: "radio", Name: "print.print(\"Hello\")"},
+			{Role: "radio", Name: "print(\"Hello\""}, {Role: "radio", Name: "print(\"Hello\")"}}}
+	got, ok := Deterministic(ex)
+	if !ok || got.Choice != `print("Hello")` || got.Rule != "choice-print-program" {
+		t.Fatalf("choice = %q (rule %q, solved %v), want the exact print program", got.Choice, got.Rule, ok)
+	}
+	// A question with no visible ground for one option is left to the solver, not guessed.
+	if _, ok := Deterministic(PageExercise{IsExercise: true, ExerciseType: "multiple_choice", Statement: "اختر الإجابة الصحيحة"}); ok {
+		t.Fatal("a question with nothing visible to decide it must not be answered deterministically")
+	}
+}

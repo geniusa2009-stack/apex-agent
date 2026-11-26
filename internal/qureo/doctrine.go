@@ -26,7 +26,10 @@ func Doctrine() []Rule {
 		{ID: "no-hidden-answers", Origin: "codex:AGENT_HANDOFF hard safety rules",
 			Text: "Use only visibly rendered content and normal enabled controls; never read hidden answer fields, cookies, storage or private platform APIs."},
 		{ID: "no-bypass", Origin: "codex:NEXT_AGENT_PROMPT invariants",
-			Text: "Never bypass sign-in, locked lessons, assessments or anti-bot rules; a locked exercise is skipped and reported, not forced."},
+			Text: "Never bypass sign-in, locked lessons or anti-bot rules; a locked exercise is skipped and reported, not forced."},
+		{
+			ID: "assessment-authorized", Origin: "Learner directive, 2026-11-26",
+			Text: "Graded assessments may be worked when the learner has explicitly authorised it: read each question, answer from the course material, submit through the platform's own control, and record the result as an AI-completed assessment. A graded result is never recorded as human mastery."},
 		{ID: "source-grounded", Origin: "codex:autorun-local-model prompt",
 			Text: "Solve from the exercise's own visible statement and example; the model may not invent syntax, values or lines the statement does not show."},
 		{ID: "preserve-lines", Origin: "codex:autorun-code-plan",
@@ -192,6 +195,25 @@ func AssessmentNextReason(controlNames []string) string {
 // assessmentWords is the short, declared list of concepts that mark a graded test. It is used to leave such a test
 // alone; it is not a menu of UI labels to click.
 var assessmentWords = regexp.MustCompile(`(?i)(اختبار|امتحان|تقييم نهائي|quiz|exam|test|assessment)`)
+
+// NumberedQuestionQuestion reports whether a read question is a numbered test question ("سؤال3 …" / "Question 3 …"),
+// which is what separates a test screen from a survey that also shows options.
+func NumberedQuestionQuestion(q string) bool {
+	return numberedQuestionRe.MatchString(q)
+}
+
+// PageIsAssessment reports whether a page carries a numbered question, which is what makes it a test screen rather
+// than a lesson that happens to show options.
+func PageIsAssessment(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if numberedQuestionRe.MatchString(strings.TrimSpace(line)) {
+			return true
+		}
+	}
+	return false
+}
+
+var numberedQuestionRe = regexp.MustCompile(`(?i)^\s*(?:سؤال|question)\s*\d+`)
 
 // IsAssessmentLabel reports whether a control names a graded test, which this agent never takes for the learner.
 func IsAssessmentLabel(label string) bool { return assessmentWords.MatchString(label) }

@@ -493,9 +493,19 @@ func ruleList(ex PageExercise, stmt string) (Candidate, bool) {
 	return code(Candidate{}, rule, 0.85, src+"\nprint("+expr+")", "the statement gives the list values and the operation to print")
 }
 
-// deterministicChoice answers a multiple-choice question only when the visible arithmetic is unambiguous.
+// deterministicChoice answers a multiple-choice question only when the visible material makes one option certain:
+// the exact program that prints a text the question names, the exact program that prints a named variable, or a
+// visible arithmetic result.
 func deterministicChoice(ex PageExercise) (Candidate, bool) {
 	stmt := strings.Join(strings.Fields(ex.Statement), " ")
+	if want := printProgramChoice(stmt, ex.Choices); want != "" {
+		return Candidate{Kind: "choice", Choice: want, Strategy: "deterministic:choice-print-program", Rule: "choice-print-program",
+			Confidence: 0.9, Explanation: "exactly one option is the program that prints the text the question names"}, true
+	}
+	if want := printVariableChoice(stmt, ex.Choices); want != "" {
+		return Candidate{Kind: "choice", Choice: want, Strategy: "deterministic:choice-print-variable", Rule: "choice-print-variable",
+			Confidence: 0.85, Explanation: "exactly one option prints the variable the question names"}, true
+	}
 	expr := arithRe.FindString(stmt)
 	if expr == "" {
 		return Candidate{}, false
@@ -513,6 +523,61 @@ func deterministicChoice(ex PageExercise) (Candidate, bool) {
 		}
 	}
 	return Candidate{}, false
+}
+
+// printProgramChoice finds the one option that is exactly the print of the text the question asks to print.
+func printProgramChoice(stmt string, choices []Choice) string {
+	if !printWordRe.MatchString(stmt) {
+		return ""
+	}
+	quoted := quotedRe.FindStringSubmatch(stmt)
+	if quoted == nil {
+		return ""
+	}
+	want := strings.TrimSpace(quoted[1])
+	if want == "" {
+		return ""
+	}
+	exact := "print(" + pyQuote(want) + ")"
+	found := ""
+	for _, ch := range choices {
+		if strings.TrimSpace(ch.Name) == exact {
+			if found != "" {
+				return "" // two identical options: nothing to choose between
+			}
+			found = ch.Name
+		}
+	}
+	return found
+}
+
+// printVariableChoice finds the one option that prints the variable the question names.
+func printVariableChoice(stmt string, choices []Choice) string {
+	name := ""
+	for _, m := range arAddToVarRe.FindAllStringSubmatch(stmt, -1) {
+		if len(m) > 2 && m[2] != "" {
+			name = m[2]
+		}
+	}
+	if name == "" {
+		if m := assignToRe.FindStringSubmatch(stmt); m != nil {
+			name = m[2]
+		}
+	}
+	if name == "" {
+		return ""
+	}
+	exact := "print(" + name + ")"
+	found := ""
+	for _, ch := range choices {
+		if strings.TrimSpace(ch.Name) == exact {
+			if found != "" {
+				return ""
+			}
+			found = ch.Name
+		}
+	}
+	return found
 }
 
 // ---------------- helpers ----------------

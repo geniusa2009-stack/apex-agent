@@ -195,6 +195,10 @@ func RegisterBuiltins(r *Registry, d Deps) {
 		Input: Obj(nil, map[string]*Schema{"session": Str("", 64), "step_px": Num("scroll step in pixels", 120, 2000),
 			"max_steps": Num("step cap", 1, 200), "settle_ms": Num("pause after each step", 0, 5000)}),
 		Timeout: 120 * time.Second, Permission: security.PermBrowser, Idempotent: true, Handler: browserCall("/v1/prepare")})
+	r.Register(&Tool{Name: "browser.quiz", Description: "Read an assessment question (question text, options with their real labels, which one is selected, the control that moves on) or select one option through its own label and verify the platform registered it.",
+		Input: Obj(nil, map[string]*Schema{"op": Enum("state, choose, advance or start", "state", "choose", "advance", "start"),
+			"option": Str("option text exactly as shown", 2000), "index": Num("option index", 0, 200), "settle_ms": Num("pause after a step", 100, 3000), "session": Str("", 64)}),
+		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/quiz")})
 	r.Register(&Tool{Name: "browser.gate", Description: "Complete a screen that waits behind a checkbox: find an unchecked box with a visible label that shares a container with a disabled button, tick it through a real click, verify the state, then press the button that became enabled. A disabled box is reported, never forced.",
 		Input:   Obj(nil, map[string]*Schema{"dry_run": Bool("only inspect, change nothing"), "settle_ms": Num("pause after each step", 100, 3000), "session": Str("", 64)}),
 		Timeout: 60 * time.Second, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/gate")})

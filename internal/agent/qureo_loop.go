@@ -182,6 +182,14 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		l.mu.Unlock()
 		a.publish("qureo.session", "", a.qureoSessionData(s))
 
+		// A test page looks like an exercise page — it even has an editor — but its questions are answered as an
+		// assessment, never as ordinary exercises, or the two would fight over the same screen. A numbered question on
+		// the page settles it without racing the render.
+		if qureo.PageIsAssessment(fmt.Sprint(pg["text"])) || a.qureoInAssessment(ctx, s) {
+			if a.qureoTakeAssessment(ctx, s) {
+				continue
+			}
+		}
 		if len(editors) == 0 {
 			// A screen that waits behind a checkbox is settled first: the box is ticked through a real click, its state
 			// verified, and the button it unblocks pressed. A box the platform disabled is reported, never forced.
@@ -190,6 +198,9 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 			}
 			// Why this page cannot be worked comes first: a lock, the learner's own confirmation, or a graded test is a
 			// reason to report, not a reason to wander off looking for another page.
+			if a.qureoTakeAssessment(ctx, s) {
+				continue
+			}
 			if reason := qureoLearnerGate(pg); reason != "" {
 				a.qureoFinish(s, qureo.SessionBlocked, reason)
 				return
@@ -208,6 +219,9 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 			if reason := qureoLearnerGate(pg); reason != "" {
 				a.qureoFinish(s, qureo.SessionBlocked, reason)
 				return
+			}
+			if a.qureoTakeAssessment(ctx, s) {
+				continue
 			}
 			if a.qureoAdvance(ctx, s) {
 				continue
@@ -279,6 +293,32 @@ func (a *Agent) qureoNextExercise(s *qureo.Session, url string, editors int) int
 		return i
 	}
 	return -1
+}
+
+// asAnySlice and asAnyMap read decoded JSON without repeating the type assertions everywhere.
+func asAnySlice(v any) []any {
+	if a, ok := v.([]any); ok {
+		return a
+	}
+	return nil
+}
+
+func asAnyMap(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return map[string]any{}
+}
+
+// controlNames lists the visible control labels a page reports.
+func controlNames(page map[string]any) []string {
+	ctrls, _ := page["controls"].([]any)
+	names := make([]string, 0, len(ctrls))
+	for _, raw := range ctrls {
+		c, _ := raw.(map[string]any)
+		names = append(names, fmt.Sprint(c["name"]))
+	}
+	return names
 }
 
 // qureoLearnerGate reports the lesson's own comprehension check when the page shows one, so a session that cannot go
@@ -421,6 +461,224 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 		}
 	}
 	return false
+}
+
+// qureoTakeAssessment works a graded test the learner has authorised: it opens the test through the page's own
+// control, reads each question, answers from the visible material and the solver, submits through the platform, and
+// records the platform's own result. The outcome is recorded as an AI-completed assessment, never as human mastery.
+func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool {
+	// Already inside a test? Continue it. Otherwise open the one the page offers, through its own link. A single-page
+	// app can render its question a moment after the navigation, so the screen is read more than once before it is
+	// called empty.
+	state, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"})
+	for attempt := 0; attempt < 3 && err == nil && len(asAnySlice(state["options"])) == 0 && !qureo.NumberedQuestionQuestion(fmt.Sprint(state["question"])); attempt++ {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(700 * time.Millisecond):
+		}
+		state, err = a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"})
+	}
+	label, url := "", fmt.Sprint(state["url"])
+	inside := err == nil && (len(asAnySlice(state["options"])) > 0 || asAnyMap(state["buttons"])["start"] == true)
+	if !inside {
+		if err != nil {
+			a.log.Info("qureo assessment: the question could not be read", "err", err.Error())
+		}
+		found, err := a.qureoCall(ctx, s, "browser.links", map[string]any{"include_buttons": true, "limit": 80.0})
+		if err != nil {
+			return false
+		}
+		for _, raw := range asAnySlice(found["items"]) {
+			it, _ := raw.(map[string]any)
+			name := strings.TrimSpace(fmt.Sprint(it["text"]))
+			if !qureo.IsAssessmentLabel(name) {
+				continue
+			}
+			if u := fmt.Sprint(it["href"]); u != "" && u != "null" {
+				label, url = name, u
+				break
+			}
+		}
+		if label == "" {
+			return false
+		}
+		a.qureoSetStep(s, "Opening the authorised assessment: "+label)
+		if _, err := a.qureoCall(ctx, s, "browser.navigate", map[string]any{"url": url}); err != nil {
+			return false
+		}
+		if state, err = a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"}); err != nil {
+			return false
+		}
+	}
+	if label == "" {
+		label = "assessment"
+	}
+	if asAnyMap(state["buttons"])["start"] == true {
+		a.qureoSetStep(s, "Starting the assessment")
+		if _, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "start", "settle_ms": 800.0}); err != nil {
+			return false
+		}
+	}
+	answered, submitted := 0, 0
+	for step := 0; step < 60; step++ {
+		if ctx.Err() != nil {
+			return false
+		}
+		state, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"})
+		if err != nil {
+			break
+		}
+		opts, _ := state["options"].([]any)
+		// A test mixes questions: some are choices, some ask for code in the platform's editor.
+		if len(opts) == 0 {
+			if state["has_editor"] == true {
+				if a.qureoAnswerCodeQuestion(ctx, s, fmt.Sprintf("assessment question %d", step+1)) {
+					answered++
+					submitted++
+				}
+				if _, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "advance", "settle_ms": 700.0}); err != nil {
+					break
+				}
+				continue
+			}
+			break
+		}
+		question := fmt.Sprint(state["question"])
+		choices := make([]any, 0, len(opts))
+		texts := make([]any, 0, len(opts))
+		for _, raw := range opts {
+			o, _ := raw.(map[string]any)
+			texts = append(texts, fmt.Sprint(o["text"]))
+			choices = append(choices, map[string]any{"role": "radio", "name": fmt.Sprint(o["text"])})
+		}
+		a.qureoSetStep(s, fmt.Sprintf("Answering assessment question %d", step+1))
+		// The solver sees the question exactly as the page shows it, with the options as the choices it may pick.
+		ex := map[string]any{"is_exercise": true, "exercise_type": "multiple_choice", "language": "python",
+			"statement": question, "choices": choices, "url": fmt.Sprint(state["url"])}
+		_ = texts
+		cand, err := a.qureoCall(ctx, s, "qureo.solve", map[string]any{"exercise": ex})
+		choice := ""
+		if err == nil && cand != nil {
+			if c, ok := cand["choice"].(string); ok {
+				choice = strings.TrimSpace(c)
+			}
+		} else if err != nil {
+			a.log.Info("qureo assessment: the solver failed on a question", "err", err.Error())
+		}
+		if choice == "" || choice == "<nil>" {
+			a.log.Info("qureo assessment: no grounded answer for a question", "question", truncate(question, 120), "url", url)
+		} else {
+			out, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "choose", "option": choice})
+			if err != nil || out["verified"] != true {
+				a.log.Info("qureo assessment: the selection was not verified", "choice", choice, "err", fmt.Sprint(err))
+			} else {
+				answered++
+				submitted++
+			}
+		}
+		if _, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "advance", "settle_ms": 700.0}); err != nil {
+			break
+		}
+		url = fmt.Sprint(state["url"])
+	}
+	// The platform's own result, read back from the page it lands on.
+	result, _ := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full", "max_text": 4000.0})
+	page, _ := result["page"].(map[string]any)
+	text := fmt.Sprint(page["text"])
+	verdict := ""
+	for _, line := range strings.Split(text, "\n") {
+		l := strings.TrimSpace(line)
+		if l != "" && (strings.Contains(l, "PERFECT") || strings.Contains(l, "CLEAR") || strings.Contains(l, "RETRY") || strings.Contains(l, "نقاط") || strings.Contains(l, "نتيجة")) {
+			verdict = l
+			break
+		}
+	}
+	a.qureoRecordAssessment(s, url, label, answered, verdict, text)
+	// Inside a test the session stays with the test: falling through to exercise or lesson handling would fight the
+	// same screen. Returning true lets the next cycle pick the assessment up where it stands.
+	return inside || answered > 0
+}
+
+// qureoInAssessment reports whether the current page is a test screen: a visible question, answer options, or the
+// control that starts one.
+func (a *Agent) qureoInAssessment(ctx context.Context, s *qureo.Session) bool {
+	st, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"})
+	if err != nil || st == nil {
+		a.log.Info("qureo session: the assessment probe failed", "err", fmt.Sprint(err))
+		return false
+	}
+	if asAnyMap(st["buttons"])["start"] == true {
+		return true
+	}
+	// Only a numbered question counts: a survey also has radio options but never says "سؤال N".
+	q := strings.TrimSpace(fmt.Sprint(st["question"]))
+	return qureo.NumberedQuestionQuestion(q)
+}
+
+// qureoAnswerCodeQuestion solves a code question inside an assessment through the same pipeline exercises use:
+// read, solve, validate locally, enter, run once, and verify against what the platform shows.
+func (a *Agent) qureoAnswerCodeQuestion(ctx context.Context, s *qureo.Session, label string) bool {
+	a.qureoSetStep(s, "Answering "+label+" in the editor")
+	read, err := a.qureoCall(ctx, s, "qureo.read_exercise", map[string]any{"editor_index": 0.0})
+	if err != nil {
+		a.log.Info("qureo assessment: the code question could not be read", "err", err.Error())
+		return false
+	}
+	ex, _ := read["exercise"].(map[string]any)
+	if ex["is_exercise"] != true {
+		a.log.Info("qureo assessment: a code question did not read as an exercise", "reason", fmt.Sprint(ex["reason"]))
+		return false
+	}
+	cand, err := a.qureoCall(ctx, s, "qureo.solve", map[string]any{"exercise": ex})
+	if err != nil || cand == nil {
+		a.log.Info("qureo assessment: the solver produced nothing for a code question", "err", fmt.Sprint(err))
+		return false
+	}
+	code := strings.TrimSpace(fmt.Sprint(cand["code"]))
+	if code == "" || code == "<nil>" {
+		a.log.Info("qureo assessment: the solver returned no code", "statement", truncate(fmt.Sprint(ex["statement"]), 90))
+		return false
+	}
+	if _, err := a.qureoCall(ctx, s, "qureo.validate", map[string]any{"code": code, "exercise": ex, "language": "python"}); err != nil {
+		a.log.Info("qureo assessment: the candidate did not validate", "code", code, "err", err.Error())
+		return false
+	}
+	fill, err := a.qureoCall(ctx, s, "qureo.fill_editor", map[string]any{"code": code, "exercise": ex})
+	if err != nil || fill["verified"] != true {
+		a.log.Info("qureo assessment: the code was not entered", "code", code, "verified", fmt.Sprint(fill["verified"]), "err", fmt.Sprint(err))
+		return false
+	}
+	run, err := a.qureoCall(ctx, s, "qureo.run", map[string]any{"exercise": ex, "code": code})
+	if err != nil {
+		a.log.Info("qureo assessment: the run control failed", "err", err.Error())
+		return false
+	}
+	ver, err := a.qureoCall(ctx, s, "qureo.verify", map[string]any{"code": code, "run": run, "fill": fill, "exercise": ex})
+	if err != nil {
+		a.log.Info("qureo assessment: verification failed to run", "err", err.Error())
+		return false
+	}
+	ok := ver["verdict"] == "success"
+	if !ok {
+		a.log.Info("qureo assessment: the platform did not confirm the code answer", "verdict", fmt.Sprint(ver["verdict"]), "code", code)
+	}
+	return ok
+}
+
+// qureoRecordAssessment records an AI-completed assessment separately from exercises and from human mastery.
+func (a *Agent) qureoRecordAssessment(s *qureo.Session, url, label string, answered int, verdict, page string) {
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s.Completed = append(s.Completed, qureo.Outcome{URL: url, EditorIndex: -1, Statement: label, Status: "ASSESSMENT_WORKED",
+		VerifiedBy: "platform_assessment_result", Attempts: answered,
+		Reason: fmt.Sprintf("AI-completed assessment, %d questions answered; platform result: %s; not human mastery", answered, truncate(verdict, 120)),
+		At:     time.Now().UTC()})
+	s.Solved++
+	s.Touch()
+	a.saveQureoSession(s)
+	a.publish("qureo.session", "", a.qureoSessionData(s))
 }
 
 // qureoOpenFirstUsableLesson walks the lesson cards a course or chapter page shows. It never opens a graded test:
