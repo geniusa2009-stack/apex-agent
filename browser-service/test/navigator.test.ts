@@ -200,6 +200,44 @@ describe('adaptive navigation engine', () => {
     await post('/v1/tabs', { op: 'close', index: opened.json.active });
   });
 
+  test('advance skips a disabled Next and takes the enabled route', async () => {
+    await open('/navlab/disabled-next');
+    const r = await nav({ op: 'advance' });
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.deepEqual(r.candidates.map((c: any) => c.name), ['Go to the next lesson']);
+    assert.deepEqual(await clicks(), ['next-lesson']);
+  });
+
+  test('advance searches past disabled Next buttons for a forward control that mounts later', async () => {
+    await open('/navlab/disabled-then-lazy');
+    const r = await nav({ op: 'advance' });
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.deepEqual(await clicks(), ['lazy-next-lesson']);
+  });
+
+  test('advance takes "go to the review", never "back" or a test', async () => {
+    await open('/navlab/to-review');
+    const r = await nav({ op: 'advance' });
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.deepEqual(r.candidates.map((c: any) => c.name), ['Go to the review']);
+    assert.deepEqual(await clicks(), ['review']);
+  });
+
+  test('advance never restarts or starts anything (live: "ابدأ من البداية" on a review)', async () => {
+    await open('/navlab/restart-only');
+    const r = await nav({ op: 'advance' });
+    assert.equal(r.outcome, 'not_found', JSON.stringify(r));
+    assert.deepEqual(await clicks(), []);
+  });
+
+  test('Arabic labels must match as a whole: only "الانتقال إلى الدرس التالي" is forward', async () => {
+    await open('/navlab/arabic-forward');
+    const r = await nav({ op: 'advance' });
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.deepEqual(r.candidates.map((c: any) => c.name), ['الانتقال إلى الدرس التالي']);
+    assert.deepEqual(await clicks(), ['next']);
+  });
+
   test('advance never starts a graded test', async () => {
     await open('/navlab/test-gate');
     const r = await nav({ op: 'advance' });

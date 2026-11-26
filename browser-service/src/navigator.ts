@@ -12,7 +12,7 @@ import { findText } from './visual.ts';
 import { ApiError, classify, isIrreversible, ms, now } from './util.ts';
 import { JsonStore } from './control.ts';
 
-export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string; near?: string };
+export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string; near?: string; enabled?: boolean };
 type Box = { x: number; y: number; w: number; h: number };
 
 export type ScrollContainer = {
@@ -197,8 +197,10 @@ function candidates(frame: Frame, t: TargetSpec): Locator[] {
   const out: Locator[] = [];
   if (t.css) out.push(frame.locator(t.css));
   if (t.pattern) {
-    const re = new RegExp(t.pattern, 'i');
-    out.push(frame.getByRole('button', { name: re, includeHidden: true }), frame.getByRole('link', { name: re, includeHidden: true }));
+    const re = new RegExp(t.pattern, 'iu');
+    // enabled: skip controls the page has disabled (a disabled "Next" is not a way forward)
+    const st = t.enabled ? { disabled: false } : {};
+    out.push(frame.getByRole('button', { name: re, includeHidden: true, ...st }), frame.getByRole('link', { name: re, includeHidden: true, ...st }));
   }
   if (t.role) out.push(frame.getByRole(t.role as Parameters<Frame['getByRole']>[0], t.name ? { name: t.name, exact: !!t.exact, includeHidden: true } : { includeHidden: true }));
   if (t.text) out.push(frame.getByText(t.text, { exact: !!t.exact }));
@@ -917,10 +919,17 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
 
 // ---------------- ADVANCE (find the forward control and verify the transition) ----------------
 
-const forwardRe = /^\W*(next|continue|next (question|lesson|exercise|page|chapter|step)|go to next|proceed|start( learning)?|begin|次へ|次の(問題|レッスン|章|ページ)|つぎへ|続ける|進む|التالي|التالى|استمر|متابعة|الدرس التالي|السؤال التالي|ابدأ)\W*$/i;
+// Whole-label match. Padding is whitespace/punctuation/symbols only (Unicode-aware: Arabic letters are letters, so an
+// Arabic label must match as a whole, not by containing a forward word). Starting something (a review, a test, a
+// restart) is never "forward": no start/begin words here.
+const forwardRe = /^[\s\p{P}\p{S}]*((go|continue|move on|proceed) to (the )?)?(next|continue|next (question|lesson|exercise|page|chapter|step|section)|go to next|proceed|review|summary|次へ|次の(問題|レッスン|章|ページ)|つぎへ|続ける|進む|التالي|التالى|استمر|متابعة|(الانتقال|انتقل) إلى [^\n]{1,40}|الدرس التالي|السؤال التالي)[\s\p{P}\p{S}]*$/iu;
+// Restarting or resetting is never forward either (it can discard progress).
+const restartRe = /\b(restart|start over|start again|from the (beginning|start)|reset|retry|try again|redo)\b|من البداية|من جديد|أعد|إعادة|اعادة|やり直|最初から/i;
+// Going back is never "forward".
+const backRe = /\b(back|previous|return)\b|السابق|العودة|الرجوع|ارجع|戻る|前へ/i;
 
 // The same vocabulary as a single pattern, for the bounded search in advance.
-const forwardPattern = '^\\W*(next|continue|next (question|lesson|exercise|page|chapter|step)|go to next|proceed|次へ|次の(問題|レッスン|章|ページ)|つぎへ|続ける|進む|التالي|التالى|استمر|متابعة|الدرس التالي|السؤال التالي)\\W*$';
+const forwardPattern = '^[\\s\\p{P}\\p{S}]*((go|continue|move on|proceed) to (the )?)?(next|continue|next (question|lesson|exercise|page|chapter|step|section)|go to next|proceed|review|summary|次へ|次の(問題|レッスン|章|ページ)|つぎへ|続ける|進む|التالي|التالى|استمر|متابعة|(الانتقال|انتقل) إلى [^\\n]{1,40}|الدرس التالي|السؤال التالي)[\\s\\p{P}\\p{S}]*$';
 
 // Advancing never starts or submits a test: those controls are left to the user.
 const assessmentRe = /\b(test|exam|quiz|assessment)\b|テスト|試験|اختبار|امتحان/i;
@@ -932,7 +941,11 @@ export async function discoverForward(page: Page): Promise<{ name: string; role:
     const n = Math.min(await all.count().catch(() => 0), 200);
     for (let i = 0; i < n; i++) {
       const name = ((await all.nth(i).getAttribute('aria-label').catch(() => null)) ?? (await all.nth(i).innerText().catch(() => ''))).trim();
-      if (name && forwardRe.test(name) && !assessmentRe.test(name) && !isIrreversible(name) && !out.some((o) => o.name === name)) out.push({ name, role });
+      if (!name || !forwardRe.test(name) || backRe.test(name) || restartRe.test(name) || assessmentRe.test(name) || isIrreversible(name) || out.some((o) => o.name === name)) continue;
+      // A forward control the page has disabled (e.g. "Next" until an in-lesson question is answered) is not a way
+      // forward; another enabled route (e.g. "go to the next lesson") is taken instead.
+      const disabled = await all.nth(i).evaluate((el) => (el as HTMLButtonElement).disabled === true || el.getAttribute('aria-disabled') === 'true', undefined, { timeout: 1000 }).catch(() => false);
+      if (!disabled) out.push({ name, role });
     }
   }
   return out;
@@ -1009,7 +1022,7 @@ export async function nav(rt: BrowserRuntime, body: Body) {
           let cands = await discoverForward(page);
           if (cands.length === 0) {
             // Forward controls often sit at the end of a lazily rendered or nested region: one bounded search for any of them.
-            const r = await reach(page, { pattern: forwardPattern }, { timeout_ms: Math.min(body.timeout_ms ?? 20000, 20000), visual: false, st });
+            const r = await reach(page, { pattern: forwardPattern, enabled: true }, { timeout_ms: Math.min(body.timeout_ms ?? 30000, 30000), visual: false, st });
             if (r.outcome === 'reached' || r.outcome === 'no_action_needed') cands = await discoverForward(page);
           }
           if (cands.length === 0) {

@@ -52,7 +52,7 @@ OBSERVE → CLASSIFY PAGE → DISCOVER → DETERMINE ACTION → SELECT STRATEGY 
   - Toggles are verified by their state, and a box that is already checked is never toggled back.
   - Disabled controls return `blocked`.
   - Irreversible labels still need approval.
-- **Advance:** finds the page's own forward control (next, continue, 次へ, التالي; never one that starts a test or exam), clicks it with recovery, and verifies the transition.
+- **Advance:** finds the page's own forward control and verifies the transition. The whole label must match (Unicode-aware, so an Arabic label cannot match by merely containing a forward word): next/continue, "go to …" (`الانتقال إلى …`), next lesson/question/chapter, review, 次へ, التالي. Never taken: back/previous, restart/reset/retry (`ابدأ من البداية`, `أعد المحاولة`), start/begin, and anything naming a test or exam. Disabled forward controls are skipped (a disabled "Next" inside an in-lesson question does not hide the enabled "go to the next lesson"); when none is rendered yet, one bounded search for an enabled one scrolls the page.
 - **Live state:** `GET /api/v1/browser/navigation` and the dashboard's *Navigation engine* panel show the current page, scroll container, scroll position, strategy, target, failed interactions, recovery, last verified transition and task state.
 - **Tests:** `browser-service/test/navigator.test.ts` (real Chromium) runs on `lab/navlab.ts` pages covering document scrolling, nested containers, boundaries, three failed wheel scrolls, lazy and infinite loading, sticky and fixed bars, overlays, hidden targets, virtualised lists, iframes, hidden checkboxes, custom dropdowns, tabs, disabled controls, and question → completion → chapter transitions.
 

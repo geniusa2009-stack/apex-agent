@@ -50,5 +50,20 @@ test('a restarted service re-adopts the tab its session was last working in', as
   assert.equal(res.status, 200, JSON.stringify(j));
   assert.equal(j.inspection.url, lab + '/navlab/long', 'the session continued in its own tab');
   const pagesAfter = chrome.pages().length;
+  // a remembered sign-in page does not win over a working tab that matches the adopt pattern
+  const stateDir2 = mkdtempSync(join(tmpdir(), 'apex-adopt-'));
+  const login = await chrome.newPage();
+  await login.goto(lab + '/navlab/login');
+  writeFileSync(join(stateDir2, 'nav.json'), JSON.stringify({ states: { adopt2: { page: lab + '/navlab/login', phase: 'verify', history: [] } } }));
+  process.env.BROWSER_ADOPT_TAB_PATTERN = '/navlab/boundary';
+  const rt2 = new BrowserRuntime();
+  rt2.cdpUrl = `http://127.0.0.1:${port}`;
+  rt2.mode = 'cdp';
+  const app2 = createApp(rt2, { stateDir: stateDir2 });
+  await new Promise<void>((r) => app2.listen(0, '127.0.0.1', () => r()));
+  closers.push(() => new Promise<void>((r) => { app2.closeAllConnections?.(); app2.close(() => r()); }));
+  const r2: any = await (await fetch(`http://127.0.0.1:${(app2.address() as AddressInfo).port}/v1/nav`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'inspect', session: 'adopt2' }) })).json();
+  delete process.env.BROWSER_ADOPT_TAB_PATTERN;
+  assert.equal(r2.inspection.url, lab + '/navlab/boundary', 'the working tab was adopted, not the stale sign-in page');
   assert.equal(pagesAfter, 3, 'no blank tab was opened'); // the initial blank + the two tabs above
 });

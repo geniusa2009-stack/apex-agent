@@ -222,7 +222,9 @@ export class BrowserRuntime {
     let existing: Page | undefined;
     if (this.cdpUrl) {
       const pages = context.pages();
-      const last = this.lastPageOf?.(id) ?? '';
+      // A remembered sign-in page is not worth returning to when a working tab exists (the user signed in elsewhere).
+      const remembered = this.lastPageOf?.(id) ?? '';
+      const last = /\/(login|log-in|signin|sign-in|sign_in|auth)(\/|\?|#|$)/i.test(remembered.replace(/^https?:\/\/[^/]+/, '') + '/') ? '' : remembered;
       const adopt = new RegExp(process.env.BROWSER_ADOPT_TAB_PATTERN ?? '^https://me-tp\\.qureo\\.education/');
       existing = (last && pages.find((p) => p.url() === last)) || (last && pages.find((p) => p.url().split('#')[0] === last.split('#')[0])) || pages.find((p) => adopt.test(p.url()));
     }

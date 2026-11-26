@@ -118,6 +118,27 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   '/navlab/login': () =>
     page('Sign in', `<main><h1>Sign in</h1><form><label>ID <input name="id"></label><label>Password <input type="password" name="pw"></label><button type="button">Sign in</button></form>${filler(20)}</main>`),
 
+  // an in-lesson question whose Next stays disabled until answered, next to an enabled "go to the next lesson"
+  '/navlab/disabled-next': () =>
+    page('Lesson 4', `<main><h1>Question</h1><label><input type="radio" name="q"> A</label><label><input type="radio" name="q"> B</label>
+<button disabled>Next</button>${filler(8)}<a href="/navlab/chapter/2" onclick="hit('next-lesson')">Go to the next lesson</a><p id="status"></p></main>`),
+
+  // in-lesson questions with disabled Next buttons near the top; the real next-lesson link mounts only at the end
+  '/navlab/disabled-then-lazy': () =>
+    page('Lesson 5', `<div id="panel" style="height:100vh;overflow-y:auto"><main id="m"><h1>Lesson 5</h1><button disabled>Next</button>${filler(10)}<button disabled>Next</button>${filler(20)}</main><div id="end" style="height:10px"></div><p id="status"></p></div>
+<script>new IntersectionObserver(e=>{if(e[0].isIntersecting&&!document.getElementById('nx')){const a=document.createElement('a');a.id='nx';a.href='/navlab/chapter/2';a.textContent='Go to the next lesson';a.onclick=()=>hit('lazy-next-lesson');document.getElementById('m').appendChild(a);}},{root:document.getElementById('panel')}).observe(document.getElementById('end'));</script>`, 'html,body{height:100%;overflow:hidden}'),
+
+  // a lesson end whose only way on is the chapter review (plus a back link and a test link)
+  '/navlab/to-review': () =>
+    page('Lesson end', `<main><h1>Check the key points</h1>${filler(8)}<a href="/navlab/lesson/q1" onclick="hit('back')">Back to the previous lesson</a>
+<a href="/navlab/test-gate" onclick="hit('test')">Go to the chapter test</a> <a href="/navlab/chapter/2" onclick="hit('review')">Go to the review</a><p id="status"></p></main>`),
+
+  // the live review page: a restart control and a start control must never be taken as "forward"
+  '/navlab/restart-only': () =>
+    page('Review', `<main><h1>مراجعة</h1><p>لقد أكملت هذه المراجعة.</p><button onclick="hit('restart')">ابدأ من البداية</button> <button onclick="hit('start')">Start</button> <button onclick="hit('retry')">أعد المحاولة</button><p id="status"></p></main>`),
+  '/navlab/arabic-forward': () =>
+    page('Lesson', `<main dir="rtl"><h1>درس</h1><button onclick="hit('restart')">ابدأ من البداية</button> <button onclick="hit('hint')">التالي من التلميحات</button>${filler(6)}<a href="/navlab/chapter/2" onclick="hit('next')">الانتقال إلى الدرس التالي</a><p id="status"></p></main>`),
+
   // a chapter end whose only way on is a graded test: advance must not take it
   '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
   '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),
