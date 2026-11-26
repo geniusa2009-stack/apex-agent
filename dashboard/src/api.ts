@@ -110,7 +110,8 @@ export type NavState = {
   phase: string; page: string; page_kind: string; container: string; scroll: { top: number; height: number; client: number } | null;
   strategy: string; target: string; failed_interactions: number; failed_total?: number; recovery: string; outcome: string;
   last_transition: { from: string; to: string; at: string; verified: boolean; how: string } | null; task_state: string; history: NavAttempt[]; updated_at: string;
-  actions?: { id: string; kind: string; target: string; state: 'pending' | 'verified' | 'failed' | 'unknown'; evidence: string; reaction_ms?: number; late?: boolean }[];
+  actions?: { id: string; kind: string; target: string; state: 'pending' | 'verified' | 'failed' | 'unknown'; evidence: string; reaction_ms?: number; late?: boolean;
+    element?: { role: string; name: string; region: string; href: string }; verdict?: string; policy?: string }[];
 };
 
 export function getBrowserNavigation(): Promise<{ state: NavState }> {
@@ -118,7 +119,8 @@ export function getBrowserNavigation(): Promise<{ state: NavState }> {
 }
 
 // ---- Learning Studio ----
-export type LearnSkillRow = { id: string; name: string; status: string; version: number; confidence: number; successes: number; failures: number; verified_runs: number; site: string; intent: string; last_success_at?: string };
+export type LearnSkillRow = { id: string; name: string; status: string; version: number; confidence: number; successes: number; failures: number; verified_runs: number; site: string; intent: string; last_success_at?: string;
+  last_verdict?: string; suspended_reason?: string; conditions?: boolean };
 export type LearningState = {
   recording: { id: string; title: string; intent: string; steps: { url: string; page_kind: string; step: any; observed: { outcome: string; reason: string }; correction?: { note: string; by: string }; excluded?: string }[] } | null;
   last: { op: string; target: any; outcome: string; url: string } | null;

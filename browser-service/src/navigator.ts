@@ -12,6 +12,8 @@ import { findText } from './visual.ts';
 import { ApiError, classify, isIrreversible, ms, now } from './util.ts';
 import { JsonStore } from './control.ts';
 import { setEditor } from './editors.ts';
+import { brief, pageState, policyViolation, resolveElement, sameArea } from './semantic.ts';
+import type { PageState, Policy, ResolvedElement } from './semantic.ts';
 
 export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string; near?: string; enabled?: boolean };
 type Box = { x: number; y: number; w: number; h: number };
@@ -47,9 +49,12 @@ export type NavState = {
 
 /** Lifecycle of one interaction. "unknown" means no reaction was seen yet: never treated as failure. */
 export type ActionState = 'pending' | 'verified' | 'failed' | 'unknown';
+export type Verdict = 'verified' | 'unexpected_transition' | 'blocked' | 'unknown' | 'failed' | 'refused';
 export type ActionRecord = {
   id: string; kind: string; target: string; state: ActionState; started_at: string; settled_at?: string;
   evidence: string; reaction_ms?: number; late?: boolean;
+  // the element that really received the action, and the page before/after it
+  element?: ResolvedElement; before?: ReturnType<typeof brief>; after?: ReturnType<typeof brief>; verdict?: Verdict; policy?: string;
 };
 // pre-action snapshots kept for late settling (not persisted: they belong to the live page)
 const actionPre = new Map<string, { fp: Fingerprint; local: string; url: string; target: TargetSpec; session: string }>();
@@ -214,7 +219,9 @@ type Found = {
 
 function candidates(frame: Frame, t: TargetSpec): Locator[] {
   const out: Locator[] = [];
-  if (t.css) out.push(frame.locator(t.css));
+  // A CSS selector is authoritative: the other fields only narrow it. Never fall back to "any button" (role alone)
+  // when the selector matches nothing — that is how an unrelated control gets clicked.
+  if (t.css) return [t.text ? frame.locator(t.css).filter({ hasText: t.text }) : frame.locator(t.css)];
   if (t.pattern) {
     const re = new RegExp(t.pattern, 'iu');
     // enabled: skip controls the page has disabled (a disabled "Next" is not a way forward)
@@ -832,7 +839,51 @@ export type InteractResult = {
   outcome: Outcome; reason: string; target: string; action: InteractAction; method: string; methods_tried: { method: string; delivered: boolean; effect: string; error?: string }[];
   lifecycle?: ActionRecord;
   reach: Omit<ReachResult, 'found'>; transition: { from: string; to: string; navigated: boolean; changed: boolean }; duration_ms: number;
+  element?: ResolvedElement; before?: PageState; after?: PageState; policy?: string;
 };
+type InteractOpts = { value?: string; approved?: boolean; timeout_ms?: number; st?: NavState; verify_ms?: number; session?: string; replace?: boolean; policy?: Policy; area?: string };
+type InteractCtx = { element?: ResolvedElement; policy?: string };
+
+/** Check the element that will really receive the action: permitted interaction area, then policy. */
+function gate(el: ResolvedElement | undefined, action: InteractAction, opts: InteractOpts, ctx: InteractCtx): string {
+  ctx.element = el;
+  if (!el) return opts.policy === 'autonomous' ? 'policy: the target element could not be inspected, so it is not used autonomously' : '';
+  if (opts.area && !sameArea(el.region, opts.area)) return `outside the permitted interaction area: "${el.name}" is in ${el.region}; this step may act only in ${opts.area}`;
+  const v = policyViolation(el, opts.policy ?? 'operator');
+  if (!v || (action === 'fill' && v.kind !== 'account')) return '';
+  ctx.policy = v.kind;
+  if (v.approvable) {
+    if (opts.approved) return '';
+    throw new ApiError(409, 'approval_required', `${v.reason}; approval required`, { element: el });
+  }
+  return `policy (${v.kind}): ${v.reason}; outside autonomous execution`;
+}
+
+const verdictOf = (o: Outcome): Verdict => (o === 'completed' || o === 'no_action_needed' || o === 'reached' ? 'verified' : o === 'unknown' ? 'unknown' : o === 'blocked' ? 'blocked' : 'failed');
+
+/** Interact, recording the resolved element and the page state before and after in the action history. */
+export async function interact(page: Page, t: TargetSpec, action: InteractAction, opts: InteractOpts = {}): Promise<InteractResult> {
+  const ctx: InteractCtx = {};
+  const before = await pageState(page).catch(() => undefined);
+  const r = await interactCore(page, t, action, opts, ctx);
+  const after = await pageState(page).catch(() => undefined);
+  Object.assign(r, { element: ctx.element, before, after, ...(ctx.policy ? { policy: ctx.policy } : {}) });
+  if (r.lifecycle) {
+    Object.assign(r.lifecycle, { element: ctx.element, before: brief(before), after: brief(after), verdict: verdictOf(r.outcome), ...(ctx.policy ? { policy: ctx.policy } : {}) });
+    if (opts.st) update(opts.st, {});
+  }
+  return r;
+}
+
+/** Attach a verdict (or other evidence) to a recorded action, e.g. after a skill checked its postcondition. */
+export function annotateAction(s: Session, id: string, patch: Partial<ActionRecord>) {
+  const st = stateOf(s);
+  const a = (st.actions ?? []).find((x) => x.id === id);
+  if (a) {
+    Object.assign(a, patch);
+    update(st, {});
+  }
+}
 
 const RICH_EDITORS: [string, string][] = [['ace', '.ace_editor'], ['monaco', '.monaco-editor'], ['codemirror6', '.cm-editor'], ['codemirror5', '.CodeMirror']];
 
@@ -854,18 +905,19 @@ async function codeEditorAt(page: Page, css: string): Promise<{ type: string; in
   }
 }
 
-async function fillCodeEditor(page: Page, ed: { type: string; index: number }, value: string, o: { st?: NavState; replace?: boolean; desc: string; t0: number }): Promise<InteractResult> {
+async function fillCodeEditor(page: Page, ed: { type: string; index: number }, value: string, o: { st?: NavState; replace?: boolean; desc: string; t0: number; refuse?: string }): Promise<InteractResult> {
   const fp0 = await fingerprint(page);
   const lifecycle = beginAction(o.st, 'fill', o.desc);
   let outcome: Outcome = 'failed', reason = '', method = 'none';
   try {
+    if (o.refuse) throw new ApiError(403, 'refused', o.refuse);
     const r = await setEditor(page, value, ed, { replace: o.replace });
     method = `editor:${r.strategy}`;
     outcome = r.verified ? 'completed' : r.locked ? 'blocked' : 'failed';
     reason = r.verified ? `${ed.type} editor holds the value (verified by read-back${r.replaced ? '; previous content replaced' : ''})` : r.locked ? 'the editor is read-only' : `editor content did not verify: ${r.mismatch ?? ''}`;
   } catch (e) {
     const code = (e as ApiError).code;
-    outcome = code === 'replace_not_authorized' ? 'blocked' : 'failed';
+    outcome = code === 'replace_not_authorized' || code === 'refused' ? 'blocked' : 'failed';
     reason = `${code ?? 'error'}: ${(e as Error).message}`.slice(0, 300);
   }
   settleAction(o.st, lifecycle, outcome === 'completed' ? 'verified' : 'failed', reason);
@@ -877,7 +929,7 @@ async function fillCodeEditor(page: Page, ed: { type: string; index: number }, v
   };
 }
 
-export async function interact(page: Page, t: TargetSpec, action: InteractAction, opts: { value?: string; approved?: boolean; timeout_ms?: number; st?: NavState; verify_ms?: number; session?: string; replace?: boolean } = {}): Promise<InteractResult> {
+async function interactCore(page: Page, t: TargetSpec, action: InteractAction, opts: InteractOpts, ctx: InteractCtx): Promise<InteractResult> {
   const t0 = now();
   const desc = t.name ?? t.text ?? t.css ?? '?';
   // A code editor (Ace, Monaco, CodeMirror) keeps a hidden input under its rendered text layer, so a plain fill is
@@ -885,7 +937,11 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   // replacement is authorized).
   if (action === 'fill' && t.css && opts.value !== undefined) {
     const ed = await codeEditorAt(page, t.css);
-    if (ed) return fillCodeEditor(page, ed, opts.value, { ...opts, desc, t0 });
+    if (ed) {
+      const why = gate(await resolveElement(page.locator(t.css).first()).catch(() => undefined), action, opts, ctx);
+      if (why) return fillCodeEditor(page, ed, opts.value, { ...opts, desc, t0, refuse: why });
+      return fillCodeEditor(page, ed, opts.value, { ...opts, desc, t0 });
+    }
   }
   if (!opts.approved && (action === 'click' || action === 'tab') && isIrreversible(desc)) throw new ApiError(409, 'approval_required', `"${desc}" looks irreversible; approval required`);
   const r = await reach(page, t, { timeout_ms: opts.timeout_ms ?? 30000, st: opts.st });
@@ -903,6 +959,7 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   };
   if (r.outcome === 'not_found' || r.outcome === 'blocked' || r.outcome === 'unknown') return res(r.outcome, r.reason, 'none', []);
   if (r.via === 'visual' && r.visual) {
+    if (opts.policy === 'autonomous') return res('blocked', 'policy: an OCR-only target cannot be inspected, so it is not clicked autonomously', 'none', []);
     // Only on-screen: verify what is under the fresh coordinates, then use a real mouse click.
     const fresh = await visualLocate(page, t.text ?? t.name ?? '');
     if (!fresh) return res('failed', 'the visual target disappeared before the click', 'visual', []);
@@ -915,6 +972,8 @@ export async function interact(page: Page, t: TargetSpec, action: InteractAction
   if (!found) return res('not_found', 'target vanished after reaching it', 'none', []);
   if (found.disabled) return res('blocked', 'the element is disabled on the page', 'none', []);
   const loc = found.locator;
+  const refusal = gate(await resolveElement(loc).catch(() => undefined), action, opts, ctx);
+  if (refusal) return res('blocked', refusal, 'none', []);
   const s0 = await elementState(loc);
   const local0 = await localState(loc);
   actionPre.set(lifecycle.id, { fp: fp0, local: local0, url: fp0.url, target: t, session: opts.session ?? 'default' });
@@ -1128,7 +1187,7 @@ export const navListeners: NavListener[] = [];
 
 // ---------------- HTTP op ----------------
 
-type Body = { session?: string; replace?: boolean; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe' | 'settle'; nth?: number; action_id?: string; verify_ms?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
+type Body = { session?: string; replace?: boolean; policy?: Policy; area?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe' | 'settle'; nth?: number; action_id?: string; verify_ms?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
 
 export async function nav(rt: BrowserRuntime, body: Body) {
   const s = await rt.session(body.session);
@@ -1209,7 +1268,7 @@ export async function nav(rt: BrowserRuntime, body: Body) {
           out = { ...rest, box: found?.box ?? null, matches: found?.matches ?? 0, element: found?.desc ?? '', obscured_by: found?.obscured_by ?? '', disabled: found?.disabled ?? false };
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else if (body.op === 'interact') {
-          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st, verify_ms: body.verify_ms, session: s.id, replace: body.replace === true });
+          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st, verify_ms: body.verify_ms, session: s.id, replace: body.replace === true, policy: body.policy, area: body.area });
           out = r;
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else {
@@ -1230,7 +1289,7 @@ export async function nav(rt: BrowserRuntime, body: Body) {
             out = { outcome: 'not_found', reason: 'no forward control (next/continue) on this page', candidates: [] };
           } else {
             const c = cands[0];
-            const r = await interact(page, { role: c.role, name: c.name, exact: true }, 'click', { approved: body.approved, timeout_ms: body.timeout_ms, st });
+            const r = await interact(page, { role: c.role, name: c.name, exact: true }, 'click', { approved: body.approved, timeout_ms: body.timeout_ms, st, policy: body.policy, area: body.area });
             out = { ...r, candidates: cands };
             update(st, { outcome: r.outcome, phase: 'verify' });
           }

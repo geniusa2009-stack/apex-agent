@@ -417,7 +417,7 @@ export function NavigationPanel({ lang }: { lang: Lang }) {
         <dt>{t(lang, 'navTaskState')}</dt><dd>{st?.task_state || '—'}</dd>
         <dt>{t(lang, 'navLastAction')}</dt>
         <dd className={(() => { const a = st?.actions?.at(-1); return a?.state === 'verified' ? 'okc' : a?.state === 'failed' ? 'badc' : 'muted'; })()} dir="auto">
-          {(() => { const a = st?.actions?.at(-1); return a ? `${a.kind} ${a.target} → ${a.state}${a.reaction_ms !== undefined ? ` (${a.reaction_ms} ms${a.late ? ', late' : ''})` : ''}` : '—'; })()}
+          {(() => { const a = st?.actions?.at(-1); return a ? `${a.kind} ${a.element ? `"${a.element.name.slice(0, 60)}" (${a.element.role} in ${a.element.region})` : a.target} → ${a.verdict ?? a.state}${a.policy ? ` [${a.policy}]` : ''}${a.reaction_ms !== undefined ? ` (${a.reaction_ms} ms${a.late ? ', late' : ''})` : ''}` : '—'; })()}
         </dd>
       </dl>
       {st && st.history.length > 0 && (
@@ -460,7 +460,7 @@ export function LearningStudio({ lang }: { lang: Lang }) {
     }
     load();
   };
-  const tone = (s: string) => (s === 'active' ? 'okc' : s === 'verified' ? 'accc' : s === 'rejected' || s === 'invalidated' ? 'badc' : 'muted');
+  const tone = (s: string) => (s === 'active' ? 'okc' : s === 'verified' ? 'accc' : s === 'rejected' || s === 'invalidated' || s === 'suspended' ? 'badc' : 'muted');
   return (
     <>
       <h2>{t(lang, 'learnStudio')}</h2>
@@ -494,7 +494,9 @@ export function LearningStudio({ lang }: { lang: Lang }) {
               <div className="small">
                 <meter min={0} max={1} value={k.confidence} /> {Math.round(k.confidence * 100)}% · ✓{k.successes} ✗{k.failures} · {k.verified_runs} verified run(s)
                 {k.last_success_at ? ` · last ${new Date(k.last_success_at).toLocaleString()}` : ''}
+                {k.last_verdict ? ` · last verdict: ${k.last_verdict}` : ''}{k.conditions === false ? ' · conditions not established' : ''}
               </div>
+              {k.suspended_reason && <div className="small badc" dir="auto">{k.suspended_reason}</div>}
               <div className="row">
                 <button onClick={() => op({ op: 'verify', skill: k.id })} disabled={k.status === 'rejected'}>{t(lang, 'learnVerify')}</button>
                 <button onClick={() => op({ op: 'approve', skill: k.id })} disabled={k.status !== 'verified'}>{t(lang, 'learnApprove')}</button>

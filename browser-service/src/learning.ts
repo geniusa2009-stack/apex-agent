@@ -15,16 +15,23 @@
 // execution time exactly as for any other action (irreversible controls still return approval_required).
 import { join } from 'node:path';
 import { JsonStore } from './control.ts';
-import { nav, navListeners } from './navigator.ts';
-import type { InteractAction, NavEvent, TargetSpec } from './navigator.ts';
+import { annotateAction, nav, navListeners } from './navigator.ts';
+import type { InteractAction, NavEvent, TargetSpec, Verdict } from './navigator.ts';
+import { pageState, primaryLabel, sameUrl, waitReady } from './semantic.ts';
+import type { PageState, ResolvedElement } from './semantic.ts';
 import type { BrowserRuntime } from './runtime.ts';
 import { ApiError, isCredential } from './util.ts';
 
-export type Step = { op: 'reach' | 'interact' | 'advance'; target?: TargetSpec; action?: InteractAction; value?: string; replace?: boolean; expect_navigation?: boolean };
+/** Where a step may run: page types (path patterns), landmarks that must be present, and the interaction area. */
+export type Pre = { paths: string[]; landmarks: string[]; region?: string };
+/** What the step must achieve: arrive on a page type (and the clicked link's target, or a page named by the clicked
+ *  control), or stay and produce an effect. Learned from verified executions; enforced on reuse. */
+export type Post = { kind: 'navigate' | 'stay'; paths?: string[]; href_match?: boolean; label?: boolean; effect?: 'dialog_opened' | 'dialog_closed' | 'scrolled' | 'value' | 'visible' | 'changed' };
+export type Step = { op: 'reach' | 'interact' | 'advance'; target?: TargetSpec; action?: InteractAction; value?: string; replace?: boolean; expect_navigation?: boolean; pre?: Pre; post?: Post };
 
 export type DemoStep = {
   at: string; url: string; page_kind: string; step: Step; intent?: string;
-  observed: { outcome: string; reason: string; strategy: string; attempts: number; diagnoses: string[]; navigated: boolean; element?: string; lifecycle?: string };
+  observed: { outcome: string; reason: string; strategy: string; attempts: number; diagnoses: string[]; navigated: boolean; element?: string; lifecycle?: string; conditions?: { pre: Pre; post: Post } };
   correction?: { step?: Step; note: string; by: string; at: string };
   excluded?: string;
 };
@@ -34,8 +41,8 @@ export type Demo = {
   status: 'recording' | 'done'; steps: DemoStep[]; notes: { at: string; by: string; note: string }[];
 };
 
-export type SkillStatus = 'proposed' | 'verified' | 'active' | 'rejected' | 'invalidated';
-export type Evidence = { at: string; kind: 'verify' | 'run'; ok: boolean; detail: string; url: string };
+export type SkillStatus = 'proposed' | 'verified' | 'active' | 'rejected' | 'invalidated' | 'suspended';
+export type Evidence = { at: string; kind: 'verify' | 'run'; ok: boolean; detail: string; url: string; verdict?: Verdict; recovery?: string };
 export type SkillVersion = { version: number; at: string; steps: Step[]; status: SkillStatus; note: string };
 
 export type Skill = {
@@ -43,8 +50,10 @@ export type Skill = {
   steps: Step[]; semantic: string[]; failure_patterns: string[]; recovery: string[];
   status: SkillStatus; confidence: number; verified_runs: number; successes: number; failures: number; consecutive_failures: number;
   last_success_at?: string; evidence: Evidence[]; version: number; versions: SkillVersion[];
-  demo_id: string; approved_by?: string; rejected_reason?: string; created_at: string; updated_at: string;
+  demo_id: string; approved_by?: string; rejected_reason?: string; suspended_reason?: string; created_at: string; updated_at: string;
 };
+
+type Exec = { ok: boolean; verdict: Verdict; detail: string; url: string; layoutChange: boolean; suspend: string; wrongPage: boolean; results: Record<string, unknown>[]; learned: { pre: Pre; post: Post }[] };
 
 export type SiteProfile = { origin: string; pages: { path_pattern: string; page_kind: string; containers: string[]; fixed: string[]; overlays: string[]; editors: number; forward: string[]; seen: number; updated_at: string }[] };
 
@@ -65,6 +74,75 @@ function pathPattern(url: string): string {
     return '.*';
   }
 }
+const pathOf = (url: string) => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return '';
+  }
+};
+const hasDialog = (p?: PageState | null) => !!p?.landmarks.some((l) => l.startsWith('dialog'));
+const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])].slice(0, 12);
+
+/** The conditions one successful execution of a step shows: where it ran and what it achieved. */
+function observeConditions(st: Step, o: Record<string, any>, before: PageState | null | undefined, after: PageState | null | undefined, urlBefore: string, urlAfter: string): { pre: Pre; post: Post } {
+  const el = o.element as ResolvedElement | undefined;
+  const pre: Pre = { paths: [pathPattern(urlBefore)], landmarks: el && el.region !== 'document' ? [el.region] : [], ...(el ? { region: el.region } : {}) };
+  if (!sameUrl(urlBefore, urlAfter)) {
+    const post: Post = { kind: 'navigate', paths: [pathPattern(urlAfter)] };
+    if (el?.href && sameUrl(el.href, urlAfter)) post.href_match = true;
+    else if (el && !el.href) {
+      const l = primaryLabel(el);
+      if (l && after?.landmark_text.includes(l)) post.label = true;
+    }
+    return { pre, post };
+  }
+  const effect: Post['effect'] = st.op === 'reach' ? 'visible' : st.action === 'fill' ? 'value' : hasDialog(after) && !hasDialog(before) ? 'dialog_opened'
+    : hasDialog(before) && !hasDialog(after) ? 'dialog_closed' : /scrolled/.test(String(o.reason ?? '')) ? 'scrolled' : 'changed';
+  return { pre, post: { kind: 'stay', effect } };
+}
+
+/** Is the step's target in the DOM yet (readiness, not visibility)? */
+async function targetPresent(page: import('playwright').Page, t: TargetSpec): Promise<boolean> {
+  const n = t.css ? await page.locator(t.css).count()
+    : t.role ? await page.getByRole(t.role as Parameters<import('playwright').Page['getByRole']>[0], t.name ? { name: t.name, exact: !!t.exact, includeHidden: true } : { includeHidden: true }).count()
+    : t.text ? await page.getByText(t.text, { exact: !!t.exact }).count()
+    : t.pattern ? await page.getByRole('button', { name: new RegExp(t.pattern, 'iu'), includeHidden: true }).or(page.getByRole('link', { name: new RegExp(t.pattern, 'iu'), includeHidden: true })).count()
+    : 1;
+  return n > 0;
+}
+
+/** Did the step achieve what it is for? Only an independently observed intended outcome counts as verified. */
+function checkPost(post: Post | undefined, o: Record<string, any>, before: PageState | null, after: PageState | null, urlBefore: string, urlAfter: string, mode: 'verify' | 'run'): { verdict: Verdict; why: string; widen?: boolean } {
+  const outcome = String(o.outcome ?? '');
+  const reason = String(o.reason ?? '');
+  if (outcome === 'blocked') return { verdict: 'blocked', why: reason };
+  if (outcome === 'unknown') return { verdict: 'unknown', why: `no observable reaction, so the intended outcome is not verified (${reason})` };
+  if (!['completed', 'reached', 'no_action_needed'].includes(outcome)) return { verdict: 'failed', why: reason };
+  const navigated = !sameUrl(urlBefore, urlAfter);
+  if (after?.login && !before?.login) return { verdict: 'unexpected_transition', why: `landed on a sign-in page (${urlAfter})` };
+  if (!post) return { verdict: 'verified', why: '' };
+  const el = o.element as ResolvedElement | undefined;
+  if (post.kind === 'navigate') {
+    if (!navigated) return outcome === 'no_action_needed' ? { verdict: 'verified', why: '' } : { verdict: 'failed', why: 'expected to arrive on another page; the page did not change' };
+    if (post.href_match && el?.href && !sameUrl(el.href, urlAfter)) return { verdict: 'unexpected_transition', why: `the link leads to ${el.href} but the page is ${urlAfter}` };
+    if (post.label) {
+      const l = el ? primaryLabel(el) : '';
+      if (!l || !after?.landmark_text.includes(l)) return { verdict: 'unexpected_transition', why: `the destination does not name "${l}", the control that was clicked` };
+    }
+    if (!(post.paths ?? []).some((p) => new RegExp(p).test(pathOf(urlAfter)))) {
+      if (mode === 'verify') return { verdict: 'verified', why: '', widen: true };
+      return { verdict: 'unexpected_transition', why: `arrived on ${pathOf(urlAfter)}, which is not the expected page type (${(post.paths ?? []).join(' or ')})` };
+    }
+    return { verdict: 'verified', why: '' };
+  }
+  if (navigated) return { verdict: 'unexpected_transition', why: `expected to stay on the page; navigated to ${urlAfter}` };
+  if (post.effect === 'dialog_opened' && !hasDialog(after)) return { verdict: 'failed', why: 'the expected dialog did not open' };
+  if (post.effect === 'dialog_closed' && hasDialog(after)) return { verdict: 'failed', why: 'the dialog is still open' };
+  if (post.effect === 'scrolled' && outcome !== 'no_action_needed' && !/scrolled/.test(reason)) return { verdict: 'failed', why: 'expected the page to scroll' };
+  return { verdict: 'verified', why: '' };
+}
+
 const originOf = (url: string) => {
   try {
     return new URL(url).origin;
@@ -105,6 +183,14 @@ export class Learning {
     this.store = new JsonStore<Memory>(join(stateDir, 'skills.json'), { schema: 1, demos: [], skills: [], sites: [], corrections: [] });
     // a demonstration interrupted by a restart is closed, not resumed silently
     for (const d of this.store.data.demos) if (d.status === 'recording') Object.assign(d, { status: 'done', ended_at: iso() }), d.notes.push({ at: iso(), by: 'system', note: 'closed by a restart' });
+    // Skills approved before pre/postconditions were enforced are suspended until a verification establishes them.
+    for (const sk of this.store.data.skills) {
+      if (sk.status === 'active' && sk.steps.some((st) => !st.pre || !st.post)) {
+        const why = 're-verification required: pre/postconditions are now enforced and were not yet established for this skill';
+        Object.assign(sk, { status: 'suspended', suspended_reason: why, updated_at: iso() });
+        sk.versions.push({ version: sk.version, at: iso(), steps: sk.steps, status: 'suspended', note: why });
+      }
+    }
     this.store.save(true);
     navListeners.push({ wants: (s) => this.active.has(s) && !this.silent.has(s), record: (e) => this.recordEvent(e) });
     navListeners.push({ wants: () => true, record: (e) => { this.lastEvent = e; this.learnLayout(e); } });
@@ -141,7 +227,8 @@ export class Learning {
     const ds: DemoStep = {
       at: iso(), url: e.url_before, page_kind: e.context?.page_kind ?? '', step, intent: typeof e.body.intent === 'string' ? e.body.intent : undefined,
       observed: { outcome: String(o.outcome ?? ''), reason: String(o.reason ?? '').slice(0, 300), strategy: String(o.method ?? reach.via ?? ''), attempts: (reach.attempts ?? []).length,
-        diagnoses: (reach.diagnoses ?? []).slice(0, 5), navigated, element: o.element ?? undefined, lifecycle: o.lifecycle?.state },
+        diagnoses: (reach.diagnoses ?? []).slice(0, 5), navigated, element: typeof o.element === 'string' ? o.element : o.element?.name, lifecycle: o.lifecycle?.state,
+        ...(['completed', 'reached', 'no_action_needed'].includes(String(o.outcome)) ? { conditions: observeConditions(step, o, o.before, o.after, e.url_before, e.url_after) } : {}) },
     };
     const why = exclusionReason({ url: e.url_before, page_kind: ds.page_kind, step });
     if (why) {
@@ -223,7 +310,7 @@ export class Learning {
       const ok = ['completed', 'reached', 'no_action_needed'].includes(s.observed.outcome);
       if (!ok) failures.push(`${s.step.op} ${JSON.stringify(s.step.target ?? {})} → ${s.observed.outcome}: ${s.observed.reason}`.slice(0, 300));
       if (s.correction?.step) steps.push(s.correction.step);
-      else if (ok) steps.push(s.step);
+      else if (ok) steps.push({ ...s.step, ...(s.observed.conditions ?? {}) });
       if (s.correction?.note) failures.push(`supervisor: ${s.correction.note}`.slice(0, 300));
       if (ok && s.observed.attempts > 1) recovery.push(`${s.observed.strategy} after ${s.observed.attempts} attempts${s.observed.diagnoses.length ? ` (${s.observed.diagnoses.join('; ')})` : ''}`.slice(0, 300));
       if (s.observed.element) semantic.push(`${JSON.stringify(s.step.target ?? {})} is ${s.observed.element}`.slice(0, 200));
@@ -241,29 +328,78 @@ export class Learning {
     return sk;
   }
 
-  /** Execute a skill's steps through the engine (approvals still enforced). Returns per-step results. */
-  private async execute(session: string, sk: Skill): Promise<{ ok: boolean; detail: string; url: string; layoutChange: boolean; results: Record<string, unknown>[] }> {
+  /**
+   * Execute a skill's steps through the engine under the autonomous policy. Before each step: verified readiness and
+   * preconditions (page type, landmarks); the action may only touch an element in the step's interaction area; after
+   * it: the postcondition decides the verdict. In "verify" mode (supervised) page types may widen and missing
+   * conditions are learned; in "run" mode everything learned is enforced.
+   */
+  private async execute(session: string, sk: Skill, mode: 'verify' | 'run'): Promise<Exec> {
     const results: Record<string, unknown>[] = [];
-    let ok = true, detail = 'all steps verified', layoutChange = false;
+    const learned: Exec['learned'] = [];
     const s = await this.rt.session(session);
     const url = s.page.url();
+    let layoutChange = false;
+    let wrongPage = false;
+    const finish = (verdict: Verdict, detail: string, suspend = ''): Exec => ({ ok: verdict === 'verified', verdict, detail: detail.slice(0, 400), url, layoutChange, suspend, wrongPage, results, learned });
     this.silent.add(session);
     try {
       for (const [i, st] of sk.steps.entries()) {
-        const r = (await nav(this.rt, { session, op: st.op, target: st.target, action: st.action, value: st.value, replace: st.replace, task_state: `skill ${sk.name}` } as never)) as Record<string, any>;
-        results.push({ step: i, op: st.op, outcome: r.outcome, reason: String(r.reason ?? '').slice(0, 200), navigated: !!r.transition?.navigated });
-        const good = ['completed', 'reached', 'no_action_needed'].includes(r.outcome) && (!st.expect_navigation || r.transition?.navigated || r.outcome === 'no_action_needed');
-        if (!good) {
-          ok = false;
-          detail = `step ${i} (${st.op} ${JSON.stringify(st.target ?? {})}) → ${r.outcome}: ${String(r.reason ?? '').slice(0, 200)}`;
-          layoutChange = r.outcome === 'not_found' || (r.outcome === 'blocked' && /hidden|covered|not an interactive/.test(String(r.reason)));
-          break;
+        const ready = await waitReady(s.page, { paths: mode === 'run' ? st.pre?.paths : undefined, landmarks: st.pre?.landmarks, present: st.target ? () => targetPresent(s.page, st.target!) : undefined }, 8000);
+        if (!ready.ready) {
+          const here = ready.state?.url ?? s.page.url();
+          let verdict: Verdict = 'unknown';
+          let why = 'the page did not settle (its URL or content kept changing)';
+          if (ready.reason === 'sign_in') (verdict = i === 0 ? 'refused' : 'unexpected_transition'), (why = 'a sign-in page is showing; sign-in is left to the user');
+          else if (ready.reason === 'wrong_page') (verdict = i === 0 ? 'refused' : 'unexpected_transition'), (why = `precondition: this step runs on ${st.pre?.paths.join(' or ')}, not on ${pathOf(here)}`), (wrongPage = i === 0);
+          else if (ready.reason === 'missing_landmark') (verdict = i === 0 ? 'failed' : 'unexpected_transition'), (why = `precondition: required landmark ${st.pre?.landmarks.join(', ')} is missing (page has: ${ready.state?.landmarks.join(', ') || 'none'})`), (layoutChange = i === 0);
+          results.push({ step: i, op: st.op, verdict, reason: why, url: here, waited_ms: ready.waited_ms });
+          return finish(verdict, `step ${i}: ${why}`, verdict === 'unexpected_transition' ? `step ${i} started outside its precondition after the previous step: ${why}` : '');
         }
+        const before = ready.state!;
+        const r = (await nav(this.rt, { session, op: st.op, target: st.target, action: st.action, value: st.value, replace: st.replace, policy: 'autonomous', area: st.pre?.region, task_state: `skill ${sk.name}` } as never)) as Record<string, any>;
+        const after = await pageState(s.page).catch(() => null);
+        const urlAfter = s.page.url();
+        let c = checkPost(st.post, r, before, after, before.url, urlAfter, mode);
+        if (!st.post && c.verdict === 'verified' && st.expect_navigation && sameUrl(before.url, urlAfter) && r.outcome !== 'no_action_needed') c = { verdict: 'failed', why: 'the expected navigation did not happen' };
+        if (r.lifecycle?.id) annotateAction(s, r.lifecycle.id, { verdict: c.verdict });
+        const el = r.element as ResolvedElement | undefined;
+        results.push({ step: i, op: st.op, outcome: r.outcome, verdict: c.verdict, reason: String(c.why || r.reason || '').slice(0, 240), navigated: !sameUrl(before.url, urlAfter), from: before.url, to: urlAfter,
+          waited_ms: ready.waited_ms, ...(el ? { element: { role: el.role, name: el.name.slice(0, 80), region: el.region, ...(el.href ? { href: el.href } : {}) } } : {}), ...(r.policy ? { policy: r.policy } : {}) });
+        if (c.verdict !== 'verified') {
+          layoutChange = r.outcome === 'not_found' || (r.outcome === 'blocked' && /hidden|covered|not an interactive/.test(String(r.reason)));
+          const area = /outside the permitted interaction area/.test(String(r.reason));
+          const suspend = c.verdict === 'unexpected_transition' ? `postcondition violated at step ${i}: ${c.why}` : area ? `precondition violated at step ${i}: ${r.reason}` : '';
+          return finish(c.verdict, `step ${i} (${st.op} ${JSON.stringify(st.target ?? {})}) → ${c.verdict}: ${c.why || r.reason}`, suspend);
+        }
+        learned.push(observeConditions(st, r, before, after, before.url, urlAfter));
       }
     } finally {
       this.silent.delete(session);
     }
-    return { ok, detail, url, layoutChange, results };
+    return finish('verified', 'all steps verified (pre- and postconditions held)');
+  }
+
+  /** Update counters and status after an execution. Refusals and policy blocks are not the skill's failure. */
+  private account(sk: Skill, r: Exec) {
+    if (r.ok) {
+      sk.successes++;
+      sk.consecutive_failures = 0;
+      sk.last_success_at = iso();
+    } else if (r.verdict !== 'refused' && !(r.verdict === 'blocked' && !r.suspend && !r.layoutChange)) {
+      sk.failures++;
+      sk.consecutive_failures++;
+      sk.confidence = Math.round(sk.confidence * 0.6 * 1000) / 1000;
+      if (r.layoutChange && sk.consecutive_failures >= INVALIDATE_AFTER && sk.status === 'active') {
+        sk.status = 'invalidated';
+        sk.versions.push({ version: sk.version, at: iso(), steps: sk.steps, status: 'invalidated', note: `invalidated: ${r.detail}`.slice(0, 300) });
+      }
+    }
+    if (r.suspend && (sk.status === 'active' || sk.status === 'verified')) {
+      Object.assign(sk, { status: 'suspended', suspended_reason: r.suspend.slice(0, 300) });
+      sk.versions.push({ version: sk.version, at: iso(), steps: sk.steps, status: 'suspended', note: `suspended automatically: ${r.suspend}`.slice(0, 300) });
+      this.m.corrections.push({ at: iso(), by: 'system', skill: sk.id, note: `suspended: ${r.suspend}`.slice(0, 500) });
+    }
   }
 
   private evidence(sk: Skill, ev: Evidence) {
@@ -271,26 +407,28 @@ export class Learning {
     sk.updated_at = iso();
   }
 
-  /** Verify: the agent runs the skill on its own; only a verified skill can be approved. */
-  async verify(session: string, idOrName: string): Promise<{ skill: Skill; results: Record<string, unknown>[] }> {
+  /** Verify: the agent runs the skill on its own; only a verified skill can be approved. A successful verification
+   *  establishes (or widens) the steps' pre/postconditions. */
+  async verify(session: string, idOrName: string): Promise<{ skill: Skill; verdict: Verdict; results: Record<string, unknown>[] }> {
     const sk = this.skill(idOrName);
     if (sk.status === 'rejected') throw new ApiError(409, 'rejected', 'a rejected skill is not verified again; propose a new one');
-    const r = await this.execute(session, sk);
-    this.evidence(sk, { at: iso(), kind: 'verify', ok: r.ok, detail: r.detail, url: r.url });
+    const r = await this.execute(session, sk, 'verify');
+    this.evidence(sk, { at: iso(), kind: 'verify', ok: r.ok, detail: r.detail, url: r.url, verdict: r.verdict });
     if (r.ok) {
+      sk.steps = sk.steps.map((st, i) => {
+        const o = r.learned[i];
+        if (!o) return st;
+        const pre: Pre = st.pre ? { ...st.pre, paths: union(st.pre.paths, o.pre.paths), region: st.pre.region ?? o.pre.region, landmarks: st.pre.landmarks.length ? st.pre.landmarks : o.pre.landmarks } : o.pre;
+        const post: Post = st.post ? (st.post.kind === 'navigate' && o.post.kind === 'navigate' ? { ...st.post, paths: union(st.post.paths, o.post.paths) } : st.post) : o.post;
+        return { ...st, pre, post };
+      });
       sk.verified_runs++;
-      sk.successes++;
-      sk.consecutive_failures = 0;
-      sk.last_success_at = iso();
       sk.confidence = Math.max(sk.confidence, 0.6);
-      if (sk.status === 'proposed' || sk.status === 'invalidated') sk.status = 'verified';
-    } else {
-      sk.failures++;
-      sk.consecutive_failures++;
-      sk.confidence = Math.round(sk.confidence * 0.6 * 1000) / 1000;
+      if (['proposed', 'invalidated', 'suspended'].includes(sk.status)) Object.assign(sk, { status: 'verified', suspended_reason: undefined });
     }
+    this.account(sk, r);
     this.save();
-    return { skill: sk, results: r.results };
+    return { skill: sk, verdict: r.verdict, results: r.results };
   }
 
   approve(idOrName: string, by: string, note = ''): Skill {
@@ -345,32 +483,36 @@ export class Learning {
     return sk;
   }
 
-  /** Reuse an active skill. Failures lower confidence; repeated layout failures invalidate it. */
-  async run(session: string, idOrName: string): Promise<{ skill: Skill; ok: boolean; detail: string; results: Record<string, unknown>[] }> {
+  /** Reuse an active skill. On the wrong page type it first tries one recovery: an active skill that runs here and
+   *  arrives on a page type this skill starts from. Violated conditions suspend the skill. */
+  async run(session: string, idOrName: string): Promise<{ skill: Skill; ok: boolean; verdict: Verdict; detail: string; recovery?: string; results: Record<string, unknown>[] }> {
     const sk = this.skill(idOrName);
-    if (sk.status !== 'active') throw new ApiError(409, 'not_active', `only an approved skill is reused (status: ${sk.status})`);
-    const s = await this.rt.session(session);
-    if (!new RegExp(sk.url_pattern).test(new URL(s.page.url()).pathname) && sk.steps[0]?.op !== 'advance') {
-      // still allowed (layouts are shared across pages), but recorded as context
-    }
-    const r = await this.execute(session, sk);
-    this.evidence(sk, { at: iso(), kind: 'run', ok: r.ok, detail: r.detail, url: r.url });
-    if (r.ok) {
-      sk.successes++;
-      sk.consecutive_failures = 0;
-      sk.last_success_at = iso();
-      sk.confidence = Math.round((sk.confidence + (1 - sk.confidence) * 0.2) * 1000) / 1000;
-    } else {
-      sk.failures++;
-      sk.consecutive_failures++;
-      sk.confidence = Math.round(sk.confidence * 0.6 * 1000) / 1000;
-      if (r.layoutChange && sk.consecutive_failures >= INVALIDATE_AFTER) {
-        sk.status = 'invalidated';
-        sk.versions.push({ version: sk.version, at: iso(), steps: sk.steps, status: 'invalidated', note: `invalidated: ${r.detail}`.slice(0, 300) });
+    if (sk.status !== 'active') throw new ApiError(409, 'not_active', `only an approved skill is reused (status: ${sk.status}${sk.suspended_reason ? `: ${sk.suspended_reason}` : ''})`);
+    let r = await this.execute(session, sk, 'run');
+    let recovery: string | undefined;
+    if (r.wrongPage) {
+      const s = await this.rt.session(session);
+      const here = pathOf(s.page.url());
+      const want = sk.steps[0]?.pre?.paths ?? [];
+      const R = this.m.skills
+        .filter((x) => x !== sk && x.status === 'active' && x.steps.length > 0 && x.steps[0].pre?.paths.some((p) => new RegExp(p).test(here))
+          && x.steps.at(-1)!.post?.kind === 'navigate' && (x.steps.at(-1)!.post!.paths ?? []).some((p) => want.includes(p)))
+        .sort((a, b) => effectiveConfidence(b) - effectiveConfidence(a))[0];
+      if (R) {
+        const rr = await this.execute(session, R, 'run');
+        this.evidence(R, { at: iso(), kind: 'run', ok: rr.ok, detail: rr.detail, url: rr.url, verdict: rr.verdict });
+        this.account(R, rr);
+        recovery = `${R.name} → ${rr.verdict}`;
+        const pre = r.results;
+        if (rr.ok) r = await this.execute(session, sk, 'run');
+        r.results = [...pre.map((x) => ({ ...x, phase: 'precondition' })), ...rr.results.map((x) => ({ ...x, phase: `recovery via ${R.name}` })), ...(rr.ok ? r.results : [])];
       }
     }
+    this.evidence(sk, { at: iso(), kind: 'run', ok: r.ok, detail: r.detail, url: r.url, verdict: r.verdict, ...(recovery ? { recovery } : {}) });
+    if (r.ok) sk.confidence = Math.round((sk.confidence + (1 - sk.confidence) * 0.2) * 1000) / 1000;
+    this.account(sk, r);
     this.save();
-    return { skill: sk, ok: r.ok, detail: r.detail, results: r.results };
+    return { skill: sk, ok: r.ok, verdict: r.verdict, detail: r.detail, ...(recovery ? { recovery } : {}), results: r.results };
   }
 
   /** Explain the last operation's failure in supervisor terms. */
@@ -400,7 +542,8 @@ export class Learning {
     return {
       recording: did ? this.m.demos.find((d) => d.id === did) : null,
       last: this.lastEvent ? { op: this.lastEvent.op, target: this.lastEvent.body.target, outcome: (this.lastEvent.out as any).outcome, url: this.lastEvent.url_after } : null,
-      skills: this.m.skills.map((s) => ({ id: s.id, name: s.name, status: s.status, version: s.version, confidence: effectiveConfidence(s), successes: s.successes, failures: s.failures, verified_runs: s.verified_runs, site: s.site, intent: s.intent, last_success_at: s.last_success_at })),
+      skills: this.m.skills.map((s) => ({ id: s.id, name: s.name, status: s.status, version: s.version, confidence: effectiveConfidence(s), successes: s.successes, failures: s.failures, verified_runs: s.verified_runs, site: s.site, intent: s.intent, last_success_at: s.last_success_at,
+        last_verdict: s.evidence.at(-1)?.verdict, ...(s.suspended_reason ? { suspended_reason: s.suspended_reason } : {}), conditions: s.steps.every((st) => st.pre && st.post) })),
       demos: this.m.demos.slice(-20).map((d) => ({ id: d.id, title: d.title, status: d.status, steps: d.steps.length, excluded: d.steps.filter((s) => s.excluded).length, corrected: d.steps.filter((s) => s.correction).length, started_at: d.started_at })),
       corrections: this.m.corrections.slice(-20),
       sites: this.m.sites.map((s) => ({ origin: s.origin, pages: s.pages.length })),

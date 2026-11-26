@@ -2,7 +2,7 @@
 // reuse after a full restart; invalidation on layout change, rollback, confidence decay, and the safety rules
 // (no credentials, no tests/exams, no answers; approvals still enforced).
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,8 +93,9 @@ describe('learning pipeline', () => {
 
   test('a layout change invalidates the skill; edit, re-verify, rollback', async () => {
     const api = await start(stateDir);
+    await fetch(lab + '/navlab/api/variant?name=nested-v2'); // the site is redesigned at the same address
     for (let i = 0; i < 2; i++) {
-      await call(api, '/v1/navigate', { url: lab + '/navlab/nested-v2', force: true });
+      await call(api, '/v1/navigate', { url: lab + '/navlab/nested', force: true });
       const r = (await learn(api, { op: 'run', skill: skillId })).json;
       assert.equal(r.ok, false);
     }
@@ -159,3 +160,120 @@ describe('safety and approvals', () => {
     assert.ok(Math.abs(effectiveConfidence(sk) - 0.4) < 0.01, String(effectiveConfidence(sk)));
   });
 });
+
+describe('verified skill execution (course lab)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apex-learn-cond-'));
+  let api = '';
+  const C = (p: string) => lab + '/navlab/course' + p;
+  const go = (p: string) => call(api, '/v1/navigate', { url: C(p), force: true });
+  const NEXT = { role: 'button', css: 'ol > li:has(> button.cur) + li > button' };
+  const skillState = async (name: string) => (await learn(api, { op: 'state' })).json.skills.find((s: any) => s.name === name);
+
+  test('a skill learns its pre/postconditions from verified executions', async () => {
+    api = await start(dir);
+    await go('/chapter/1');
+    await new Promise((r) => setTimeout(r, 800)); // the supervisor waits for the list to mark the current chapter
+    const d = (await learn(api, { op: 'demo_start', title: 'next chapter', intent: 'open the chapter after the current one' })).json.demo;
+    const r = (await call(api, '/v1/nav', { op: 'interact', action: 'click', target: NEXT })).json;
+    assert.equal(r.outcome, 'completed', JSON.stringify(r).slice(0, 400));
+    assert.equal(r.element.region, 'main:Chapters');
+    assert.equal(r.lifecycle.element.name, '2 Basics DONE', 'the resolved element is recorded in the action history');
+    await learn(api, { op: 'demo_stop' });
+    const sk = (await learn(api, { op: 'propose', demo_id: d.id, name: 'next-chapter' })).json.skill;
+    assert.deepEqual(sk.steps[0].pre.paths, ['^/navlab/course/chapter/\\d+$']);
+    assert.deepEqual(sk.steps[0].pre.landmarks, ['main:Chapters']);
+    assert.equal(sk.steps[0].post.kind, 'navigate');
+    assert.equal(sk.steps[0].post.label, true, 'the destination must name the chapter that was clicked');
+    await go('/chapter/2'); // no waiting: readiness and the engine wait for the late marker
+    const v = (await learn(api, { op: 'verify', skill: sk.id })).json;
+    assert.equal(v.verdict, 'verified', JSON.stringify(v.results));
+    assert.equal(v.results[0].to, C('/chapter/3'));
+    assert.equal((await learn(api, { op: 'approve', skill: sk.id, by: 'claude' })).json.skill.status, 'active');
+  });
+
+  test('incident replay: where the selector matches "Log out", the skill refuses and nothing is clicked', async () => {
+    await go('/broken');
+    const r = (await learn(api, { op: 'run', skill: 'next-chapter' })).json;
+    assert.equal(r.ok, false);
+    assert.equal(r.verdict, 'refused', JSON.stringify(r));
+    assert.deepEqual(await clicks(), []);
+    assert.equal((await skillState('next-chapter')).status, 'active', 'a refusal on the wrong page is not the skill\'s failure');
+    // the same selector used directly resolves to "Log out": an operator needs approval; autonomous execution never clicks it
+    const op = await call(api, '/v1/nav', { op: 'interact', action: 'click', target: NEXT });
+    assert.equal(op.status, 409);
+    assert.equal(op.json.code, 'approval_required');
+    const auto = (await call(api, '/v1/nav', { op: 'interact', action: 'click', target: NEXT, policy: 'autonomous' })).json;
+    assert.equal(auto.outcome, 'blocked');
+    assert.equal(auto.policy, 'sign_out');
+    assert.deepEqual(await clicks(), []);
+    const act = (await call(api, '/v1/nav', { op: 'state' })).json.state.actions.at(-1);
+    assert.equal(act.element.name, 'Log out');
+    assert.equal(act.element.region, 'banner');
+    assert.equal(act.verdict, 'blocked');
+    assert.ok(act.before.url.endsWith('/broken') && act.after.url.endsWith('/broken'));
+  });
+
+  test('readiness and recovery: from a lecture, back to its chapter (late navigation), then on to the next chapter', async () => {
+    await go('/chapter/1/lecture/1');
+    const d = (await learn(api, { op: 'demo_start', title: 'back to chapter', intent: 'return to the chapter page' })).json.demo;
+    assert.equal((await call(api, '/v1/nav', { op: 'interact', action: 'click', target: { role: 'button', name: 'Back to chapters' } })).json.outcome, 'completed');
+    await learn(api, { op: 'demo_stop' });
+    const sk = (await learn(api, { op: 'propose', demo_id: d.id, name: 'back-to-chapter' })).json.skill;
+    await go('/chapter/2/lecture/2');
+    assert.equal((await learn(api, { op: 'verify', skill: sk.id })).json.verdict, 'verified');
+    await learn(api, { op: 'approve', skill: sk.id, by: 'claude' });
+    await go('/chapter/3/lecture/1');
+    const r = (await learn(api, { op: 'run', skill: 'next-chapter' })).json;
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.recovery, 'back-to-chapter → verified');
+    assert.equal(r.results.at(-1).to, C('/chapter/4'));
+    assert.deepEqual((await clicks()).slice(-2), ['back-3', 'chapter-4'], 'recovery, then the skill itself');
+  });
+
+  test('graded assessments stay outside autonomous execution', async () => {
+    await go('/chapter/4');
+    const r = (await learn(api, { op: 'run', skill: 'next-chapter' })).json;
+    assert.equal(r.verdict, 'blocked', JSON.stringify(r));
+    assert.equal(r.results[0].policy, 'assessment');
+    assert.deepEqual(await clicks(), []);
+    assert.equal((await skillState('next-chapter')).status, 'active');
+  });
+
+  test('an unexpected transition suspends the skill; re-verification restores it', async () => {
+    await fetch(lab + '/navlab/api/variant?name=expired');
+    await go('/chapter/3');
+    const r = (await learn(api, { op: 'run', skill: 'next-chapter' })).json;
+    assert.equal(r.ok, false);
+    assert.equal(r.verdict, 'unexpected_transition', JSON.stringify(r));
+    const st = await skillState('next-chapter');
+    assert.equal(st.status, 'suspended');
+    assert.match(st.suspended_reason, /sign-in/);
+    assert.equal((await learn(api, { op: 'run', skill: 'next-chapter' })).status, 409, 'a suspended skill is not reused');
+    await fetch(lab + '/navlab/api/variant?name=');
+    await go('/chapter/1');
+    assert.equal((await learn(api, { op: 'verify', skill: 'next-chapter' })).json.verdict, 'verified');
+    assert.equal((await learn(api, { op: 'approve', skill: 'next-chapter', by: 'claude' })).json.skill.status, 'active');
+  });
+
+  test('skills approved before conditions existed are suspended until re-verified; their history is kept', async () => {
+    const dir2 = mkdtempSync(join(tmpdir(), 'apex-learn-migr-'));
+    const old = { id: 'skill_old', name: 'old-back', intent: '', site: lab, url_pattern: '.*', page_kinds: [], semantic: [], failure_patterns: [], recovery: [],
+      steps: [{ op: 'interact', target: { role: 'button', name: 'Back to chapters' }, action: 'click', expect_navigation: true }],
+      status: 'active', confidence: 0.7, verified_runs: 1, successes: 3, failures: 0, consecutive_failures: 0, evidence: [], version: 1,
+      versions: [{ version: 1, at: '2026-01-01T00:00:00.000Z', steps: [], status: 'active', note: 'approved' }], demo_id: 'd', created_at: '', updated_at: '' };
+    writeFileSync(join(dir2, 'skills.json'), JSON.stringify({ schema: 1, demos: [], sites: [], corrections: [], skills: [old] }));
+    const api2 = await start(dir2);
+    let sk = (await learn(api2, { op: 'memory' })).json.skills[0];
+    assert.equal(sk.status, 'suspended');
+    assert.match(sk.suspended_reason, /re-verification required/);
+    assert.equal(sk.successes, 3);
+    assert.equal(sk.versions.length, 2, 'history preserved, suspension appended');
+    await call(api2, '/v1/navigate', { url: C('/chapter/2/lecture/1'), force: true });
+    const v = (await learn(api2, { op: 'verify', skill: 'old-back' })).json;
+    assert.equal(v.verdict, 'verified', JSON.stringify(v.results));
+    sk = v.skill;
+    assert.ok(sk.steps[0].pre && sk.steps[0].post, 'conditions established by the verification');
+    assert.equal((await learn(api2, { op: 'approve', skill: 'old-back', by: 'claude' })).json.skill.status, 'active');
+  });
+});
+

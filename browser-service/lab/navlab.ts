@@ -1,6 +1,6 @@
 // Navigation lab: deterministic layouts that defeat naive scrolling/clicking. Used by test/navigator.test.ts.
 // Every page records what was really clicked in navState so tests verify outcomes server-side, not from the agent.
-export const navState = { clicks: [] as string[] };
+export const navState = { clicks: [] as string[], variant: '' };
 
 const richEditor = (code: string) => `<main><h1>Sandbox</h1><div class="cm-editor" style="position:relative;border:1px solid #999;width:400px">
 <textarea class="cm-input" aria-label="Code input" style="position:absolute;top:2px;left:2px;width:30px;height:18px"></textarea>
@@ -11,6 +11,33 @@ const page = (title: string, body: string, head = '') =>
 <script>function hit(n){fetch('/navlab/api/click?n='+encodeURIComponent(n),{method:'POST'});const s=document.getElementById('status');if(s)s.textContent='Clicked: '+n;}</script></body></html>`;
 
 const filler = (n: number, prefix = 'Paragraph') => Array.from({ length: n }, (_, i) => `<p style="height:60px">${prefix} ${i + 1}: filler text for scrolling.</p>`).join('');
+
+
+// A small course for supervised-skill labs: chapter pages whose "current chapter" marker appears late, lectures whose
+// back button navigates late, a header account menu (with "Log out") whose markup matches the chapter-list selector,
+// a sign-in page, a session-expiry variant and a graded final test at the end of the list.
+const CHAPTERS = ['Intro', 'Basics', 'Loops', 'Functions'];
+const courseHeader = (open: boolean) => `<header><button type="button" aria-haspopup="menu">Account 4</button>${open ? `
+<ol id="acct"><li><button class="cur" onclick="hit('profile')">Profile</button></li><li><button onclick="hit('logout');location.href='/navlab/course/login'">Log out</button></li></ol>` : ''}</header>`;
+const chapterPage = (n: number) => () => page(`Chapter ${n}`, `${courseHeader(false)}
+<nav aria-label="Breadcrumb"><a href="/navlab/course/chapter/1">Home</a> › <a href="/navlab/course/chapter/${n}">[Chapter ${n}] ${CHAPTERS[n - 1]}</a></nav>
+<main aria-label="Chapters"><h2>Chapter list</h2><ol id="list">${CHAPTERS.map((c, i) => `<li><button onclick="go(${i + 1})"><span style="display:block">${i + 1}</span><span style="display:block">${c}</span><span style="display:block">DONE</span></button></li>`).join('')}
+<li><button onclick="hit('final-test');location.href='/navlab/course/test'"><span style="display:block">5</span><span style="display:block">Final test</span></button></li></ol>
+<ul><li><a href="/navlab/course/chapter/${n}/lecture/1">Lesson ${n}.1</a></li><li><a href="/navlab/course/chapter/${n}/lecture/2">Lesson ${n}.2</a></li></ul></main>
+<script>setTimeout(()=>document.querySelectorAll('#list > li > button')[${n - 1}].classList.add('cur'),600);
+const EXPIRED=__EXPIRED__;function go(i){hit('chapter-'+i);location.href=(EXPIRED&&i===4)?'/navlab/course/login':'/navlab/course/chapter/'+i;}</script>`);
+const lecturePage = (n: number, m: number) => () => page(`Lesson ${n}.${m}`, `${courseHeader(false)}
+<nav aria-label="Breadcrumb"><a href="/navlab/course/chapter/1">Home</a> › <a href="/navlab/course/chapter/${n}">[Chapter ${n}] ${CHAPTERS[n - 1]}</a></nav>
+<main><h1>Lesson ${n}.${m}</h1>${filler(4)}<button onclick="hit('back-${n}');setTimeout(()=>location.href='/navlab/course/chapter/${n}',500)">Back to chapters</button></main>`);
+const coursePages: Record<string, () => string> = {
+  '/navlab/course/broken': () => page('Not found', `${courseHeader(true)}<p>This lesson does not exist.</p>`),
+  '/navlab/course/login': () => page('Sign in', `<main><h1>Sign in</h1><label>Password <input type="password"></label></main>`),
+  '/navlab/course/test': () => page('Final test', `<main><h1>Final test</h1></main>`),
+};
+for (let n = 1; n <= CHAPTERS.length; n++) {
+  coursePages[`/navlab/course/chapter/${n}`] = () => chapterPage(n)().replace('__EXPIRED__', navState.variant === 'expired' ? 'true' : 'false');
+  for (let m = 1; m <= 2; m++) coursePages[`/navlab/course/chapter/${n}/lecture/${m}`] = lecturePage(n, m);
+}
 
 export const navPages: Record<string, () => string> = {
   // 1. normal long document, target at the end
@@ -183,3 +210,7 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
   '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),
 };
+Object.assign(navPages, coursePages);
+// a site redesign at the same address (layout-change lab)
+const nestedOriginal = navPages['/navlab/nested'];
+navPages['/navlab/nested'] = () => (navState.variant === 'nested-v2' ? navPages['/navlab/nested-v2']() : nestedOriginal());

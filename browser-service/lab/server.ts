@@ -148,8 +148,14 @@ require(['vs/editor/editor.main'], function () {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(navState));
     }
+    if (url.pathname === '/navlab/api/variant') {
+      navState.variant = url.searchParams.get('name') ?? '';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('{"ok":true}');
+    }
     if (url.pathname === '/navlab/api/reset') {
       navState.clicks = [];
+      navState.variant = '';
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end('{"ok":true}');
     }

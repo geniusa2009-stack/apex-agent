@@ -79,6 +79,35 @@ OBSERVE → CLASSIFY PAGE → DISCOVER → DETERMINE ACTION → SELECT STRATEGY 
 - **Never learned.** Passwords, tokens and other credential fields or values; sign-in pages; anything on a test/exam page or naming one (refused at `demo_start` and per step); and answers (choices or typed values on question pages). Excluded steps keep only a reason, never the value. Learned steps execute through the engine, so irreversible controls still require approval.
 - Tests: `browser-service/test/learning.test.ts` (demonstrate → correct → propose → verify → approve → reuse after a restart; invalidation, edit, rollback; safety; approvals; decay) and `tests/learning_test.go` (reuse after restarting both the browser service process and APEX).
 
+## Verified skill execution
+
+Learned skills run under conditions that were observed when the skill was verified, not under timing assumptions.
+
+- **Preconditions (per step):** the page types the step runs on (path patterns, digits generalised), the landmark that holds its target (for example `main:قائمة الفصول` or `navigation:Breadcrumb`), and the permitted interaction area. A step whose target resolves outside that area is blocked before anything is clicked.
+- **Readiness:** before each step, APEX waits until the URL is unchanged and the DOM is quiet across 300 ms, the page is of an expected type, the required landmarks are present and the step's target is in the DOM (soft limit 3 s, after which the engine's own search takes over). A page that settles on the wrong type is reported after 1.5 s; a sign-in page at once.
+- **Postconditions:** a navigating step must arrive on an expected page type. It must also either reach the clicked link's own target, or arrive on a page whose breadcrumb, headings or title name the clicked control. A step that stays must produce its learned effect: a dialog opened or closed, a scroll, a verified value, or a visible change. A sign-in page after an action is always an unexpected transition.
+- **Verdicts:**
+
+  | Verdict | Meaning |
+  |---|---|
+  | `verified` | The intended outcome was observed. |
+  | `unexpected_transition` | The page changed, but not as intended. |
+  | `blocked` | Refused by policy, by the interaction area, or by a disabled or covered control. |
+  | `unknown` | No observable reaction. |
+  | `failed` | The target was not found, or the expected effect did not happen. |
+  | `refused` | The current page is not one the skill runs on. Nothing was done. |
+
+  Only `verified` counts as success.
+- **Element inspection:** every action resolves the element that will really receive it (role, accessible name, text, link target, enclosing landmark, labelled context). The action history records that element and the page state before and after the action.
+- **CSS targets:** a CSS selector is authoritative. Role, name and text never widen it into "any button" when the selector matches nothing.
+- **Policy:**
+  - For operators, sign-out and irreversible controls need approval, judged by the resolved element's real label rather than the request.
+  - In autonomous execution (learned skills), the following are never touched: sign-out, account management, header buttons and menus, irreversible controls, progress resets (restart, retry, start over) and graded assessments.
+- **Suspension:** an unexpected transition, or a target outside its interaction area, suspends the skill. So does a later step that starts outside its precondition. A suspended skill is not reused until a supervised `verify` passes and it is approved again. Policy blocks and refusals on the wrong page are not counted against the skill. Skills approved before conditions existed are suspended on load, with their history kept, until re-verified.
+- **Recovery:** on the wrong page type, `run` first tries one recovery: an active skill that starts on the current page type and arrives on a page type this skill starts from. One example is `back-to-chapter` before `next-chapter`.
+- **Supervised widening:** `verify` may extend a step to a new page type; `run` never does.
+- **Lab:** the `navlab/course/*` pages reproduce the live failures: a late "current chapter" marker, delayed navigation, an account menu whose markup matches the chapter-list selector, session expiry to a sign-in page, and a graded final test at the end of the list.
+
 ## Action lifecycle and editor integrity
 
 - Every `nav interact` creates an action record: `pending` → `verified` | `failed` | `unknown`. After acting, the engine waits up to `verify_ms` (default 4000) for a reaction: URL, text, selection state (checked inputs, `aria-selected/checked/pressed`), node count, or the target's own classes and ARIA state, so a class-only selection counts. It then waits until DOM mutations are quiet for 300 ms. `failed` needs evidence (disabled, not found, blocked, an error); no reaction is `unknown`, never failure. `op: settle` with `action_id` re-checks an unknown action later without acting again and marks it `verified` (`late: true`) when the reaction shows up. The dashboard shows the last action and its state.
