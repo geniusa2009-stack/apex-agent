@@ -20,7 +20,7 @@ import type { InteractAction, NavEvent, TargetSpec } from './navigator.ts';
 import type { BrowserRuntime } from './runtime.ts';
 import { ApiError, isCredential } from './util.ts';
 
-export type Step = { op: 'reach' | 'interact' | 'advance'; target?: TargetSpec; action?: InteractAction; value?: string; expect_navigation?: boolean };
+export type Step = { op: 'reach' | 'interact' | 'advance'; target?: TargetSpec; action?: InteractAction; value?: string; replace?: boolean; expect_navigation?: boolean };
 
 export type DemoStep = {
   at: string; url: string; page_kind: string; step: Step; intent?: string;
@@ -133,7 +133,7 @@ export class Learning {
     if (!d || !['reach', 'interact', 'advance'].includes(e.op)) return;
     const t = (e.body.target as TargetSpec | undefined) ?? undefined;
     const step: Step = { op: e.op as Step['op'], ...(t ? { target: t } : {}), ...(e.body.action ? { action: e.body.action as InteractAction } : {}),
-      ...(typeof e.body.value === 'string' ? { value: e.body.value } : {}) };
+      ...(typeof e.body.value === 'string' ? { value: e.body.value } : {}), ...(e.body.replace === true ? { replace: true } : {}) };
     const o = e.out as Record<string, any>;
     const reach = (o.reach ?? o) as Record<string, any>;
     const navigated = !!o.transition?.navigated || (e.url_before !== e.url_after);
@@ -250,7 +250,7 @@ export class Learning {
     this.silent.add(session);
     try {
       for (const [i, st] of sk.steps.entries()) {
-        const r = (await nav(this.rt, { session, op: st.op, target: st.target, action: st.action, value: st.value, task_state: `skill ${sk.name}` } as never)) as Record<string, any>;
+        const r = (await nav(this.rt, { session, op: st.op, target: st.target, action: st.action, value: st.value, replace: st.replace, task_state: `skill ${sk.name}` } as never)) as Record<string, any>;
         results.push({ step: i, op: st.op, outcome: r.outcome, reason: String(r.reason ?? '').slice(0, 200), navigated: !!r.transition?.navigated });
         const good = ['completed', 'reached', 'no_action_needed'].includes(r.outcome) && (!st.expect_navigation || r.transition?.navigated || r.outcome === 'no_action_needed');
         if (!good) {

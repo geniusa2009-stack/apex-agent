@@ -132,3 +132,30 @@ describe('interrupted operations', () => {
     assert.deepEqual(await clicks(), ['delayed'], 'exactly one click across three requests');
   });
 });
+
+describe('fill on a rich code editor', () => {
+  test('a covered editor input is written through the verified editor writer; existing code needs replace', async () => {
+    await open('/navlab/rich-editor');
+    const r = (await post('/v1/nav', { op: 'interact', action: 'fill', value: 'print(2 + 3)', target: { css: '.cm-input' } })).json;
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.match(r.method, /^editor:/);
+    assert.equal((await post('/v1/editor', { op: 'read' })).json.text, 'print(2 + 3)');
+    await open('/navlab/rich-editor-filled');
+    const kept = (await post('/v1/nav', { op: 'interact', action: 'fill', value: 'print(1)', target: { css: '.cm-input' } })).json;
+    assert.equal(kept.outcome, 'blocked', JSON.stringify(kept));
+    assert.match(kept.reason, /replace_not_authorized/);
+    assert.equal((await post('/v1/editor', { op: 'read' })).json.text, 'old_program()', 'existing code preserved');
+    const replaced = (await post('/v1/nav', { op: 'interact', action: 'fill', value: 'print(1)', replace: true, target: { css: '.cm-input' } })).json;
+    assert.equal(replaced.outcome, 'completed', JSON.stringify(replaced));
+    assert.equal((await post('/v1/editor', { op: 'read' })).json.text, 'print(1)');
+  });
+});
+
+describe('scroll-only reactions', () => {
+  test('a button whose only effect is scrolling the page is verified, not left unknown', async () => {
+    await open('/navlab/back-to-top');
+    const r = (await post('/v1/nav', { op: 'interact', action: 'click', target: { role: 'button', name: 'Top' } })).json;
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    assert.match(r.reason, /scrolled/);
+  });
+});

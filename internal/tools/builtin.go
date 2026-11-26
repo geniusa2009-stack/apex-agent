@@ -203,7 +203,8 @@ func RegisterBuiltins(r *Registry, d Deps) {
 	r.Register(&Tool{Name: "browser.nav", Description: "Adaptive navigation engine: inspect scroll containers/overlays/iframes, reach a target that is off-screen, nested, lazy-loaded, virtualised, hidden or obscured (diagnosing and switching strategy after three failed scrolls), interact with it through alternative methods with verification, or advance to the next question/lesson and verify the transition.",
 		Input: Obj([]string{"op"}, map[string]*Schema{"op": Enum("operation", "inspect", "reach", "interact", "advance", "state", "describe"),
 			"target": {Type: "object", Additional: true, Description: "text, role, name, css, exact"}, "action": Enum("interaction", "click", "check", "uncheck", "select", "expand", "tab", "fill"),
-			"value": Str("option for select", 500), "timeout_ms": Num("", 1000, 120000), "visual": Bool("allow OCR as last resort (default true)"), "task_state": Str("", 80), "session": Str("", 64)}),
+			"value": Str("option for select, or text/code for fill", 20000), "replace": Bool("fill on a code editor: replace existing content (otherwise it is preserved)"),
+			"timeout_ms": Num("", 1000, 120000), "visual": Bool("allow OCR as last resort (default true)"), "task_state": Str("", 80), "session": Str("", 64)}),
 		Timeout: 3 * time.Minute, Permission: security.PermBrowser, Idempotent: false, Handler: browserCall("/v1/nav"),
 		NeedsApproval: func(args map[string]any) (bool, string) {
 			if op := strArg(args, "op"); op != "interact" && op != "advance" {

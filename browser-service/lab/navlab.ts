@@ -2,6 +2,10 @@
 // Every page records what was really clicked in navState so tests verify outcomes server-side, not from the agent.
 export const navState = { clicks: [] as string[] };
 
+const richEditor = (code: string) => `<main><h1>Sandbox</h1><div class="cm-editor" style="position:relative;border:1px solid #999;width:400px">
+<textarea class="cm-input" aria-label="Code input" style="position:absolute;top:2px;left:2px;width:30px;height:18px"></textarea>
+<div class="cm-content" contenteditable="true" style="position:relative;min-height:60px;background:#fff">${code}</div></div></main>`;
+
 const page = (title: string, body: string, head = '') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>body{margin:0;font-family:sans-serif}${head}</style></head><body>${body}
 <script>function hit(n){fetch('/navlab/api/click?n='+encodeURIComponent(n),{method:'POST'});const s=document.getElementById('status');if(s)s.textContent='Clicked: '+n;}</script></body></html>`;
@@ -153,6 +157,12 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
     page('Late control', `<main><h1>Loading controls</h1><button id="b" style="display:none" onclick="hit('late-control')">Submit step</button><p id="status"></p></main><script>setTimeout(()=>{document.getElementById('b').style.display='inline-block'},1500)</script>`),
   '/navlab/editor-starter': () =>
     page('Editor starter', `<main><h1>Exercise</h1><label for="code">Code</label><textarea id="code" aria-label="Code editor" rows="4">print()</textarea></main>`),
+  // A rich code editor (CodeMirror 6 shape): its hidden input sits under the rendered content layer.
+  '/navlab/rich-editor': () => page('Rich editor', richEditor('')),
+  '/navlab/rich-editor-filled': () => page('Rich editor', richEditor('old_program()')),
+  // A control whose only effect is scrolling: text, url and element count stay the same.
+  '/navlab/back-to-top': () =>
+    page('Back to top', `<main><h1>Long lesson</h1><div style="height:3000px">content</div><button type="button" onclick="window.scrollTo(0,0)"><img alt="Top" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"></button></main>`),
   '/navlab/editor-noselectall': () =>
     page('No select-all', `<main><h1>Exercise</h1><pre id="code" contenteditable="true" aria-label="Code editor" style="min-height:60px;border:1px solid #999">old_program()</pre></main>
 <script>document.getElementById('code').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a')e.preventDefault();});</script>`),

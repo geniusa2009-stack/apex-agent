@@ -11,6 +11,7 @@ import type { BrowserRuntime, Session } from './runtime.ts';
 import { findText } from './visual.ts';
 import { ApiError, classify, isIrreversible, ms, now } from './util.ts';
 import { JsonStore } from './control.ts';
+import { setEditor } from './editors.ts';
 
 export type TargetSpec = { text?: string; role?: string; name?: string; css?: string; exact?: boolean; pattern?: string; near?: string; enabled?: boolean };
 type Box = { x: number; y: number; w: number; h: number };
@@ -714,7 +715,7 @@ async function visualLocate(page: Page, text: string): Promise<{ x: number; y: n
 
 export type InteractAction = 'click' | 'check' | 'uncheck' | 'select' | 'expand' | 'tab' | 'fill';
 
-type Fingerprint = { url: string; nodes: number; text: number; hash: number };
+type Fingerprint = { url: string; nodes: number; text: number; hash: number; scroll?: number };
 async function fingerprint(page: Page): Promise<Fingerprint> {
   return page
     .evaluate(() => {
@@ -725,7 +726,15 @@ async function fingerprint(page: Page): Promise<Fingerprint> {
       let h = 0;
       for (let i = 0; i < t.length; i += 7) h = (h * 31 + t.charCodeAt(i)) | 0;
       for (let i = 0; i < sel.length; i++) h = (h * 31 + sel.charCodeAt(i)) | 0;
-      return { url: location.href, nodes: document.getElementsByTagName('*').length, text: t.length, hash: h };
+      // scroll position of the window and every scrolled container: a control whose only effect is to move the
+      // page (back to top, jump to section) is a visible reaction too
+      let scroll = window.scrollY;
+      const all = document.getElementsByTagName('*');
+      for (let i = 0; i < all.length; i++) {
+        const top = (all[i] as HTMLElement).scrollTop;
+        if (top) scroll += top;
+      }
+      return { url: location.href, nodes: all.length, text: t.length, hash: h, scroll: Math.round(scroll) };
     })
     .catch(() => ({ url: page.url(), nodes: -1, text: -1, hash: 0 }));
 }
@@ -757,6 +766,7 @@ async function awaitReaction(page: Page, loc: Locator | null, fp0: Fingerprint, 
     if (fp.url !== fp0.url) effect = `navigated to ${fp.url}`;
     else if (fp.hash !== fp0.hash || fp.nodes !== fp0.nodes) effect = 'page changed';
     else if (loc && (await localState(loc)) !== local0) effect = 'target state changed';
+    else if (fp.scroll !== undefined && fp0.scroll !== undefined && Math.abs(fp.scroll - fp0.scroll) > 40) effect = `page scrolled ${fp0.scroll} → ${fp.scroll}px`;
     if (effect) {
       const first = ms(t0);
       // let the reaction finish: mutation counter stable for 300 ms (bounded)
@@ -824,9 +834,59 @@ export type InteractResult = {
   reach: Omit<ReachResult, 'found'>; transition: { from: string; to: string; navigated: boolean; changed: boolean }; duration_ms: number;
 };
 
-export async function interact(page: Page, t: TargetSpec, action: InteractAction, opts: { value?: string; approved?: boolean; timeout_ms?: number; st?: NavState; verify_ms?: number; session?: string } = {}): Promise<InteractResult> {
+const RICH_EDITORS: [string, string][] = [['ace', '.ace_editor'], ['monaco', '.monaco-editor'], ['codemirror6', '.cm-editor'], ['codemirror5', '.CodeMirror']];
+
+/** The rich code editor that is, or contains, the first element matching `css` (null when it is not inside one). */
+async function codeEditorAt(page: Page, css: string): Promise<{ type: string; index: number } | null> {
+  const h = await page.locator(css).first().elementHandle({ timeout: 1500 }).catch(() => null);
+  if (!h) return null;
+  try {
+    for (const [type, sel] of RICH_EDITORS) {
+      const eds = page.locator(sel).filter({ visible: true });
+      const n = await eds.count().catch(() => 0);
+      for (let i = 0; i < n; i++) {
+        if (await eds.nth(i).evaluate((e, x) => e === x || e.contains(x as Node), h).catch(() => false)) return { type, index: i };
+      }
+    }
+    return null;
+  } finally {
+    await h.dispose().catch(() => {});
+  }
+}
+
+async function fillCodeEditor(page: Page, ed: { type: string; index: number }, value: string, o: { st?: NavState; replace?: boolean; desc: string; t0: number }): Promise<InteractResult> {
+  const fp0 = await fingerprint(page);
+  const lifecycle = beginAction(o.st, 'fill', o.desc);
+  let outcome: Outcome = 'failed', reason = '', method = 'none';
+  try {
+    const r = await setEditor(page, value, ed, { replace: o.replace });
+    method = `editor:${r.strategy}`;
+    outcome = r.verified ? 'completed' : r.locked ? 'blocked' : 'failed';
+    reason = r.verified ? `${ed.type} editor holds the value (verified by read-back${r.replaced ? '; previous content replaced' : ''})` : r.locked ? 'the editor is read-only' : `editor content did not verify: ${r.mismatch ?? ''}`;
+  } catch (e) {
+    const code = (e as ApiError).code;
+    outcome = code === 'replace_not_authorized' ? 'blocked' : 'failed';
+    reason = `${code ?? 'error'}: ${(e as Error).message}`.slice(0, 300);
+  }
+  settleAction(o.st, lifecycle, outcome === 'completed' ? 'verified' : 'failed', reason);
+  const fp1 = await fingerprint(page);
+  return {
+    lifecycle, outcome, reason, target: o.desc, action: 'fill', method, methods_tried: [{ method, delivered: outcome === 'completed', effect: reason }],
+    reach: { outcome: 'reached', reason: `${ed.type} code editor #${ed.index}` } as InteractResult['reach'],
+    transition: { from: fp0.url, to: fp1.url, navigated: fp1.url !== fp0.url, changed: fp1.url !== fp0.url || fp1.hash !== fp0.hash }, duration_ms: ms(o.t0),
+  };
+}
+
+export async function interact(page: Page, t: TargetSpec, action: InteractAction, opts: { value?: string; approved?: boolean; timeout_ms?: number; st?: NavState; verify_ms?: number; session?: string; replace?: boolean } = {}): Promise<InteractResult> {
   const t0 = now();
   const desc = t.name ?? t.text ?? t.css ?? '?';
+  // A code editor (Ace, Monaco, CodeMirror) keeps a hidden input under its rendered text layer, so a plain fill is
+  // always "obscured": write through the verified editor writer instead (existing code is preserved unless
+  // replacement is authorized).
+  if (action === 'fill' && t.css && opts.value !== undefined) {
+    const ed = await codeEditorAt(page, t.css);
+    if (ed) return fillCodeEditor(page, ed, opts.value, { ...opts, desc, t0 });
+  }
   if (!opts.approved && (action === 'click' || action === 'tab') && isIrreversible(desc)) throw new ApiError(409, 'approval_required', `"${desc}" looks irreversible; approval required`);
   const r = await reach(page, t, { timeout_ms: opts.timeout_ms ?? 30000, st: opts.st });
   const { found, ...reachOut } = r;
@@ -1068,7 +1128,7 @@ export const navListeners: NavListener[] = [];
 
 // ---------------- HTTP op ----------------
 
-type Body = { session?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe' | 'settle'; nth?: number; action_id?: string; verify_ms?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
+type Body = { session?: string; replace?: boolean; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe' | 'settle'; nth?: number; action_id?: string; verify_ms?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
 
 export async function nav(rt: BrowserRuntime, body: Body) {
   const s = await rt.session(body.session);
@@ -1149,7 +1209,7 @@ export async function nav(rt: BrowserRuntime, body: Body) {
           out = { ...rest, box: found?.box ?? null, matches: found?.matches ?? 0, element: found?.desc ?? '', obscured_by: found?.obscured_by ?? '', disabled: found?.disabled ?? false };
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else if (body.op === 'interact') {
-          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st, verify_ms: body.verify_ms, session: s.id });
+          const r = await interact(page, t, body.action ?? 'click', { value: body.value, approved: body.approved, timeout_ms: body.timeout_ms, st, verify_ms: body.verify_ms, session: s.id, replace: body.replace === true });
           out = r;
           update(st, { outcome: r.outcome, phase: 'verify' });
         } else {
