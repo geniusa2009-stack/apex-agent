@@ -358,7 +358,9 @@ export class Learning {
         }
         const before = ready.state!;
         const r = (await nav(this.rt, { session, op: st.op, target: st.target, action: st.action, value: st.value, replace: st.replace, policy: 'autonomous', area: st.pre?.region, task_state: `skill ${sk.name}` } as never)) as Record<string, any>;
-        const after = await pageState(s.page).catch(() => null);
+        // the destination must settle before it is judged (SPAs update breadcrumbs and headings after the URL)
+        const settled = await waitReady(s.page, {}, 4000);
+        const after = settled.state ?? (await pageState(s.page).catch(() => null));
         const urlAfter = s.page.url();
         let c = checkPost(st.post, r, before, after, before.url, urlAfter, mode);
         if (!st.post && c.verdict === 'verified' && st.expect_navigation && sameUrl(before.url, urlAfter) && r.outcome !== 'no_action_needed') c = { verdict: 'failed', why: 'the expected navigation did not happen' };
@@ -419,7 +421,11 @@ export class Learning {
         const o = r.learned[i];
         if (!o) return st;
         const pre: Pre = st.pre ? { ...st.pre, paths: union(st.pre.paths, o.pre.paths), region: st.pre.region ?? o.pre.region, landmarks: st.pre.landmarks.length ? st.pre.landmarks : o.pre.landmarks } : o.pre;
-        const post: Post = st.post ? (st.post.kind === 'navigate' && o.post.kind === 'navigate' ? { ...st.post, paths: union(st.post.paths, o.post.paths) } : st.post) : o.post;
+        const post: Post = st.post
+          ? st.post.kind === 'navigate' && o.post.kind === 'navigate'
+            ? { ...st.post, paths: union(st.post.paths, o.post.paths), ...(o.post.label ? { label: true } : {}), ...(o.post.href_match ? { href_match: true } : {}) }
+            : st.post
+          : o.post;
         return { ...st, pre, post };
       });
       sk.verified_runs++;
