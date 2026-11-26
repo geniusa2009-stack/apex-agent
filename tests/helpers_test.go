@@ -280,3 +280,5 @@ func codeReply(lang, code string) string {
 func coder(steps ...providers.MockStep) *providers.Mock {
 	return providers.NewMock("mockllm", providers.Capabilities{Code: 0.9, Reasoning: 0.9, Arabic: 0.9, JSONMode: true}, steps...)
 }
+
+func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }

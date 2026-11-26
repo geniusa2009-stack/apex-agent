@@ -55,6 +55,9 @@ export function createApp(rt: BrowserRuntime): Server {
   return createServer(async (req, res) => {
     // Only same-machine, non-browser callers: reject requests carrying a browser Origin.
     if (req.headers.origin) return send(res, 403, { code: 'forbidden_origin', message: 'browser-origin requests are not accepted' });
+    // DNS-rebinding protection: only loopback host names.
+    const host = (req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+    if (host && !['127.0.0.1', 'localhost', '::1'].includes(host)) return send(res, 421, { code: 'forbidden_host', message: 'loopback host names only' });
     const key = `${req.method} ${(req.url ?? '').split('?')[0]}`;
     const handler = routes[key];
     if (!handler) return send(res, 404, { code: 'not_found', message: `unknown route ${key}` });

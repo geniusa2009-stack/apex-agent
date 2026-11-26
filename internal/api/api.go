@@ -132,6 +132,11 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				writeErr(w, 500, "internal", "internal error")
 			}
 		}()
+		if !hostAllowed(r.Host) {
+			// DNS-rebinding protection: only loopback host names may address this local service.
+			writeErr(w, 421, "forbidden_host", "requests must address the service by a loopback host name")
+			return
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -178,6 +183,25 @@ func (w *statusWriter) WriteHeader(code int) { w.status = code; w.ResponseWriter
 
 // Unwrap lets http.ResponseController reach the underlying writer (needed for WebSocket hijacking).
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// hostAllowed accepts loopback host names (with any port) and any extra hosts listed in APEX_ALLOWED_HOSTS.
+func hostAllowed(host string) bool {
+	h := host
+	if i := strings.LastIndex(h, ":"); i >= 0 && !strings.HasSuffix(h, "]") {
+		h = h[:i]
+	}
+	h = strings.Trim(strings.ToLower(h), "[]")
+	switch h {
+	case "127.0.0.1", "localhost", "::1", "":
+		return true
+	}
+	for _, extra := range strings.Split(os.Getenv("APEX_ALLOWED_HOSTS"), ",") {
+		if extra = strings.TrimSpace(strings.ToLower(extra)); extra != "" && extra == h {
+			return true
+		}
+	}
+	return false
+}
 
 func (s *Server) originAllowed(origin string) bool {
 	for _, o := range s.AllowedOrigins {

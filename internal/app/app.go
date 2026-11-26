@@ -80,6 +80,7 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	store.SetRedactor(red.Redact)
 	m := metrics.New()
 	bus := events.New()
 	ps := o.Providers

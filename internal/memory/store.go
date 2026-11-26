@@ -32,6 +32,17 @@ type Store struct {
 	path       string
 	lastErr    atomic.Value
 	failWrites atomic.Int64
+	redact     func(string) string
+}
+
+// SetRedactor installs a function that masks secrets in text before it is persisted.
+func (s *Store) SetRedactor(f func(string) string) { s.redact = f }
+
+func (s *Store) r(text string) string {
+	if s.redact == nil {
+		return text
+	}
+	return s.redact(text)
 }
 
 // SetLastError records the most recent persistence failure (reported by /health).
@@ -71,6 +82,9 @@ func Open(path string) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Chmod(path+suffix, 0o600) // task history may contain private content
 	}
 	return s, nil
 }
@@ -200,6 +214,7 @@ func (s *Store) CreateTask(ctx context.Context, t *Task) error {
 	if len(t.ResultMeta) == 0 {
 		t.ResultMeta = json.RawMessage(`{}`)
 	}
+	t.Goal = s.r(t.Goal) // never persist credentials pasted into a request
 	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks(`+taskCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)`,
 		t.ID, t.Goal, t.Lang, t.Intent, t.State, t.StateReason, string(t.Checkpoint), t.Result, string(t.ResultMeta), t.Source, t.CreatedAt, t.UpdatedAt, t.DeadlineAt)
 	return err
@@ -265,7 +280,7 @@ func (s *Store) UpdateTask(ctx context.Context, t *Task) error {
 		completed = *t.CompletedAt
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET lang=?, intent=?, state=?, state_reason=?, checkpoint=?, result=?, result_meta=?, updated_at=?, completed_at=? WHERE id=?`,
-		t.Lang, t.Intent, t.State, t.StateReason, string(t.Checkpoint), t.Result, string(t.ResultMeta), t.UpdatedAt, completed, t.ID)
+		t.Lang, t.Intent, t.State, s.r(t.StateReason), s.r(string(t.Checkpoint)), s.r(t.Result), string(t.ResultMeta), t.UpdatedAt, completed, t.ID)
 	if err != nil {
 		return err
 	}
@@ -395,7 +410,7 @@ type Observation struct {
 func (s *Store) AddObservation(ctx context.Context, o *Observation) error {
 	o.CreatedAt = now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO observations(task_id, step_id, stage, kind, summary, data, created_at) VALUES(?,?,?,?,?,?,?)`,
-		nullable(o.TaskID), o.StepID, o.Stage, o.Kind, o.Summary, orJSON(o.Data), o.CreatedAt)
+		nullable(o.TaskID), o.StepID, o.Stage, o.Kind, s.r(o.Summary), s.r(orJSON(o.Data)), o.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -452,7 +467,7 @@ type ToolExecution struct {
 func (s *Store) RecordToolExecution(ctx context.Context, e *ToolExecution) error {
 	e.CreatedAt = now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO tool_executions(task_id, step_id, tool, input, output, ok, error, duration_ms, idempotency_key, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		e.TaskID, e.StepID, e.Tool, orJSON(e.Input), orJSON(e.Output), boolInt(e.OK), e.Error, e.DurationMS, e.IdempotencyKey, e.CreatedAt)
+		e.TaskID, e.StepID, e.Tool, s.r(orJSON(e.Input)), s.r(orJSON(e.Output)), boolInt(e.OK), s.r(e.Error), e.DurationMS, e.IdempotencyKey, e.CreatedAt)
 	if err != nil {
 		return err
 	}
