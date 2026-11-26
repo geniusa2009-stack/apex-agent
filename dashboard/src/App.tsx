@@ -4,7 +4,7 @@ import type { ApexEvent, Task } from './api.ts';
 import { clock, stateName, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 import { Markdown } from './md.tsx';
-import { ActivityLine, InsightsPanel, LiveLog, NavigationPanel, ProvidersPanel, QureoPanel, QureoSessionPanel, ResourcesPanel, SemanticSearch, TaskInsight, WorkspacePanel } from './panels.tsx';
+import { ActivityLine, InsightsPanel, LearningStudio, LiveLog, NavigationPanel, ProvidersPanel, QureoPanel, QureoSessionPanel, ResourcesPanel, SemanticSearch, TaskInsight, WorkspacePanel } from './panels.tsx';
 
 const STATUS_ICON: Record<string, string> = {
   pending: '○', in_progress: '◐', succeeded: '●', failed: '✕', skipped: '–', awaiting_approval: '⏸', unknown_outcome: '?',
@@ -288,6 +288,7 @@ export default function App() {
           </dl>
           <QureoSessionPanel lang={lang} />
           <NavigationPanel lang={lang} />
+          <LearningStudio lang={lang} />
           <h2>{t(lang, 'providers')}</h2>
           <ProvidersPanel lang={lang} data={providers} reload={reloadProviders} />
           <h2>{t(lang, 'resources')}</h2>

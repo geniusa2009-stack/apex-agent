@@ -143,6 +143,7 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	wsm := workspace.NewManager(guard, filepath.Join(cfg.DataDir, "workspace-backups"))
 	qc := qureo.New(cfg.QureoEngineURL, cfg.QureoEngineToken)
 	tools.RegisterBuiltins(reg, tools.Deps{Browser: bc, Sandbox: sandbox, Research: rs, Store: store, Guard: guard, Metrics: m, Workspace: wsm, Qureo: qc})
+	tools.RegisterLearning(reg, tools.Deps{Browser: bc})
 	aopt := agent.Options{Workers: cfg.Workers, TaskDeadline: cfg.TaskDeadline, MaxRetries: cfg.StepMaxRetries, StallTimeout: cfg.StepStallTimeout}
 	if o.AgentOpt != nil {
 		aopt = *o.AgentOpt

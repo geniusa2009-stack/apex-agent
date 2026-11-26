@@ -1056,6 +1056,16 @@ export async function discoverForward(page: Page): Promise<{ name: string; role:
   return out;
 }
 
+// ---------------- listeners (learning) ----------------
+
+/** What a recorder learns from one engine operation: the context before it, the request, and the observed result. */
+export type NavEvent = {
+  session: string; op: string; body: Record<string, unknown>; out: Record<string, unknown>;
+  url_before: string; url_after: string; context: { page_kind: string; containers: string[]; fixed: string[]; overlays: string[]; editors: number } | null;
+};
+export type NavListener = { wants(session: string): boolean; record(e: NavEvent): void };
+export const navListeners: NavListener[] = [];
+
 // ---------------- HTTP op ----------------
 
 type Body = { session?: string; op: 'inspect' | 'reach' | 'interact' | 'advance' | 'state' | 'describe' | 'settle'; nth?: number; action_id?: string; verify_ms?: number; target?: TargetSpec; action?: InteractAction; value?: string; approved?: boolean; timeout_ms?: number; visual?: boolean; task_state?: string };
@@ -1120,6 +1130,14 @@ export async function nav(rt: BrowserRuntime, body: Body) {
     const t0 = now();
     // Per-operation fields start fresh, so the dashboard never shows a previous operation's strategy or failures.
     update(st, { task_state: body.task_state ?? 'running', outcome: '', recovery: '', strategy: '', target: JSON.stringify(t).slice(0, 120), failed_interactions: 0 });
+    const listening = navListeners.filter((l) => l.wants(s.id));
+    const urlAtStart = s.page.url();
+    let context: NavEvent['context'] = null;
+    if (listening.length) {
+      const i = await inspect(s.page).catch(() => null);
+      if (i) context = { page_kind: i.page_kind, containers: i.containers.map((c) => c.label), fixed: i.fixed.map((f) => f.label), overlays: i.overlays.map((o) => o.label), editors: 0 };
+      if (context) context.editors = await s.page.locator('.monaco-editor,.cm-editor,.CodeMirror,.ace_editor,textarea').count().catch(() => 0);
+    }
     try {
       const exec = async (): Promise<Record<string, unknown>> => {
         const page = s.page;
@@ -1175,6 +1193,11 @@ export async function nav(rt: BrowserRuntime, body: Body) {
         out = { ...(await exec()), recovered_from: e.code };
       }
       rt.metrics.observe(`nav.${body.op}`, ms(t0), ['reached', 'completed', 'no_action_needed'].includes(String(out.outcome)));
+      for (const l of listening) {
+        try {
+          l.record({ session: s.id, op: body.op, body: body as unknown as Record<string, unknown>, out, url_before: urlAtStart, url_after: s.page.url(), context });
+        } catch {}
+      }
       const sc = st.history.at(-1);
       if (sc?.container) update(st, { container: sc.container });
       const cur = await inspect(s.page).catch(() => null);

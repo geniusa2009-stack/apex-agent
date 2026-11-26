@@ -117,6 +117,24 @@ export function getBrowserNavigation(): Promise<{ state: NavState }> {
   return api<{ state: NavState }>('/browser/navigation');
 }
 
+// ---- Learning Studio ----
+export type LearnSkillRow = { id: string; name: string; status: string; version: number; confidence: number; successes: number; failures: number; verified_runs: number; site: string; intent: string; last_success_at?: string };
+export type LearningState = {
+  recording: { id: string; title: string; intent: string; steps: { url: string; page_kind: string; step: any; observed: { outcome: string; reason: string }; correction?: { note: string; by: string }; excluded?: string }[] } | null;
+  last: { op: string; target: any; outcome: string; url: string } | null;
+  skills: LearnSkillRow[];
+  demos: { id: string; title: string; status: string; steps: number; excluded: number; corrected: number; started_at: string }[];
+  corrections: { at: string; by: string; note: string; skill?: string; demo?: string }[];
+  sites: { origin: string; pages: number }[];
+  memory?: { skills: any[] };
+};
+export function getLearning(memory = false): Promise<LearningState> {
+  return api<LearningState>('/learning' + (memory ? '?memory=1' : ''));
+}
+export function learningOp(body: Record<string, unknown>): Promise<any> {
+  return api('/learning', { method: 'POST', body });
+}
+
 export function getQureoSession(): Promise<QureoSession> {
   return api<QureoSession>('/qureo/session');
 }

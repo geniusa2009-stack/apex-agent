@@ -8,6 +8,7 @@ import { links } from './links.ts';
 import { gate } from './gate.ts';
 import { quiz } from './quiz.ts';
 import { lastPageOf, nav, persistNavStates } from './navigator.ts';
+import { Learning, learn } from './learning.ts';
 import { ActionLog, Controller, JsonStore, acquireProcessLock, cdpPort, foreignCdpClients } from './control.ts';
 import type { Lease, ProcessLock } from './control.ts';
 import { join } from 'node:path';
@@ -42,6 +43,7 @@ function readOnly(key: string, body: any): boolean {
   if (key.startsWith('GET ')) return true;
   if (['POST /v1/observe', 'POST /v1/extract', 'POST /v1/section', 'POST /v1/links', 'POST /v1/visual', 'POST /v1/screenshot', 'POST /v1/activity', 'POST /v1/lease'].includes(key)) return true;
   if (key === 'POST /v1/nav') return body?.op === 'state' || body?.op === 'inspect' || body?.op === 'describe';
+  if (key === 'POST /v1/learn') return ['state', 'memory', 'explain'].includes(body?.op);
   if (key === 'POST /v1/editor') return body?.op === 'detect' || body?.op === 'read';
   if (key === 'POST /v1/control') return body?.op === 'stop' || body?.op === 'pause'; // an emergency stop is never locked out
   if (key === 'POST /v1/gate') return body?.dry_run === true;
@@ -64,6 +66,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
   const actions = new ActionLog(join(stateDir, 'actions.json'));
   const inflight = new Map<string, Promise<unknown>>();
   persistNavStates(join(stateDir, 'nav.json'));
+  const learning = new Learning(rt, stateDir);
   rt.lastPageOf ??= lastPageOf;
   let foreign: { at: number; clients: { pid: number; command: string }[] } = { at: 0, clients: [] };
   const foreignClients = () => {
@@ -89,6 +92,8 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
     'POST /v1/quiz': (b) => quiz(rt, b),
     'POST /v1/nav': (b) => nav(rt, b),
     'GET /v1/nav': () => nav(rt, { op: 'state' }),
+    'POST /v1/learn': (b) => learn(rt, learning, b),
+    'GET /v1/learn': () => learn(rt, learning, { op: 'state' }),
     'GET /v1/activity': async () => ({ entries: rt.activity.slice(-50).reverse(), current: rt.current ?? null }),
     'POST /v1/activity': async () => ({ entries: rt.activity.slice(-50).reverse(), current: rt.current ?? null }),
     'POST /v1/visual': (b) => visualOp(rt, b),

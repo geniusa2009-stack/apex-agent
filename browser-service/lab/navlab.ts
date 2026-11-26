@@ -164,6 +164,11 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   '/navlab/bottom-button': () =>
     page('Bottom button', `<main style="height:960px;position:relative"><h1>Tall window</h1><button style="position:absolute;top:900px;left:20px" onclick="hit('bottom')">Answer</button></main>`, 'html,body{overflow:hidden}'),
 
+  // the same lesson after a redesign: the control was renamed (a learned skill must notice and be invalidated)
+  '/navlab/nested-v2': () =>
+    page('Nested v2', `<header style="height:80px;background:#eee">App header</header>
+<div id="panel" aria-label="Lesson panel" style="height:calc(100vh - 80px);overflow-y:auto"><main>${filler(30, 'Item')}<button onclick="hit('nested-v2')">Start exercise</button></main><p id="status"></p></div>`, 'html,body{height:100%;overflow:hidden}'),
+
   // a chapter end whose only way on is a graded test: advance must not take it
   '/navlab/test-gate': () => page('Chapter end', `<main><h1>Chapter 1 finished</h1>${filler(10)}<button onclick="hit('start-test')">Start test</button> <a href="/navlab/chapter/2" onclick="hit('exam-link')">Take the exam</a></main>`),
   '/navlab/chapter/2': () => page('Chapter 2', `<main><h1>Chapter 2</h1><p>Welcome to the next chapter.</p></main>`),

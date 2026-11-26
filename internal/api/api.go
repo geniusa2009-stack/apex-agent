@@ -112,6 +112,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/browser/activity", s.browserActivity)
 	mux.HandleFunc("GET /api/v1/browser/navigation", s.browserNavigation)
 	mux.HandleFunc("POST /api/v1/browser/tool", s.browserTool)
+	mux.HandleFunc("GET /api/v1/learning", s.learningState)
+	mux.HandleFunc("POST /api/v1/learning", s.learningOp)
 	mux.HandleFunc("GET /api/v1/qureo/doctrine", s.qureoDoctrine)
 	mux.HandleFunc("GET /api/v1/memory/search", s.memorySearch)
 	mux.HandleFunc("GET /api/v1/memory/solutions", s.listSolutions)

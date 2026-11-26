@@ -24,6 +24,7 @@ var operatorTools = map[string]func(args map[string]any) bool{
 	"browser.extract":    func(map[string]any) bool { return true },
 	"browser.screenshot": func(map[string]any) bool { return true },
 	"browser.visual":     func(map[string]any) bool { return true },
+	"browser.learn":      func(map[string]any) bool { return true },
 	// detect, read and set (verified by read-back); "submit" (enter + press a control) stays out
 	"browser.editor": func(a map[string]any) bool { return a["op"] == "detect" || a["op"] == "read" || a["op"] == "set" },
 }
@@ -53,7 +54,16 @@ func (s *Server) browserTool(w http.ResponseWriter, r *http.Request) {
 	if req.IdempotencyKey != "" {
 		key = "operator:" + req.IdempotencyKey
 	}
-	out, err := s.Tools.Execute(r.Context(), req.Tool, &tools.Call{TaskID: "operator", IdempotencyKey: key, Args: req.Args})
+	s.browserToolExec(w, r, req.Tool, req.Args, key)
+}
+
+func toolsCall(task string, args map[string]any) *tools.Call {
+	return &tools.Call{TaskID: task, Args: args}
+}
+
+// browserToolExec runs one browser tool for an operator and maps its errors onto HTTP statuses.
+func (s *Server) browserToolExec(w http.ResponseWriter, r *http.Request, tool string, args map[string]any, key string) {
+	out, err := s.Tools.Execute(r.Context(), tool, &tools.Call{TaskID: "operator", IdempotencyKey: key, Args: args})
 	var ar *tools.ErrApprovalRequired
 	var be *browser.Error
 	switch {

@@ -1,7 +1,7 @@
 // Phase-2 dashboard panels: task insight, autopilot trajectory, providers control, resources, insights, memory, history, logs.
 import { useCallback, useEffect, useState } from 'react';
-import { api, getBrowserActivity, getBrowserNavigation, getQureoSession, startQureoSession, stopQureoSession } from './api.ts';
-import type { ApexEvent, BrowserActivity, NavState, QureoSession, Task } from './api.ts';
+import { api, getBrowserActivity, getBrowserNavigation, getLearning, getQureoSession, learningOp, startQureoSession, stopQureoSession } from './api.ts';
+import type { ApexEvent, BrowserActivity, LearningState, NavState, QureoSession, Task } from './api.ts';
 import { clock, t } from './i18n.ts';
 import type { Lang } from './i18n.ts';
 
@@ -430,6 +430,87 @@ export function NavigationPanel({ lang }: { lang: Lang }) {
           ))}
         </ul>
       )}
+    </>
+  );
+}
+
+// LearningStudio is the supervisor's desk: what APEX is observing, the demonstration being recorded with its
+// corrections, the skills it proposed (verified independently before they can be approved), their confidence and
+// history, and the memory behind each one. Approve/reject/delete are supervisor decisions.
+export function LearningStudio({ lang }: { lang: Lang }) {
+  const [st, setSt] = useState<LearningState | undefined>(undefined);
+  const [sel, setSel] = useState<string>('');
+  const [mem, setMem] = useState<any>(undefined);
+  const [msg, setMsg] = useState('');
+  const load = useCallback(() => {
+    getLearning(!!sel).then((s) => { setSt(s); if (sel) setMem(s.memory?.skills.find((k: any) => k.id === sel)); }).catch((e) => setMsg(String(e.message ?? e)));
+  }, [sel]);
+  useEffect(() => {
+    load();
+    const id = setInterval(load, 2000);
+    return () => clearInterval(id);
+  }, [load]);
+  const op = async (body: Record<string, unknown>) => {
+    setMsg('');
+    try {
+      const r = await learningOp({ by: 'dashboard', ...body });
+      setMsg(`${body.op}: ${r.skill?.status ?? r.deleted ?? (r.ok === undefined ? 'ok' : r.ok ? 'ok' : r.detail)}`);
+    } catch (e: any) {
+      setMsg(String(e.message ?? e));
+    }
+    load();
+  };
+  const tone = (s: string) => (s === 'active' ? 'okc' : s === 'verified' ? 'accc' : s === 'rejected' || s === 'invalidated' ? 'badc' : 'muted');
+  return (
+    <>
+      <h2>{t(lang, 'learnStudio')}</h2>
+      {msg && <p className="small muted">{msg}</p>}
+      <dl className="kv">
+        <dt>{t(lang, 'learnRecording')}</dt>
+        <dd dir="auto">{st?.recording ? `${st.recording.title} · ${st.recording.steps.length} steps` : '—'}</dd>
+        <dt>{t(lang, 'learnLast')}</dt>
+        <dd dir="auto" className="small">{st?.last ? `${st.last.op} ${JSON.stringify(st.last.target ?? {})} → ${st.last.outcome}` : '—'}</dd>
+      </dl>
+      {st?.recording && (
+        <ul className="timeline">
+          {st.recording.steps.slice(-6).map((s, i) => (
+            <li key={i} className={s.excluded ? 'muted' : ['completed', 'reached', 'no_action_needed'].includes(s.observed.outcome) ? 'k-ok' : 'k-error'}>
+              <span className="stage">{s.step.op}</span> <span dir="auto">{JSON.stringify(s.step.target ?? {})}</span> → {s.observed.outcome}
+              {s.excluded && <div className="small muted">{s.excluded}</div>}
+              {s.correction && <div className="small accc" dir="auto">{s.correction.by}: {s.correction.note}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>{t(lang, 'learnSkills')}</h3>
+      {!st || st.skills.length === 0 ? (
+        <p className="muted small">{t(lang, 'learnNone')}</p>
+      ) : (
+        <ul className="timeline">
+          {st.skills.map((k) => (
+            <li key={k.id}>
+              <strong dir="auto">{k.name}</strong> <span className={`badge ${tone(k.status)}`}>{k.status}</span> <span className="small muted">v{k.version}</span>
+              <div className="small" dir="auto">{k.intent}</div>
+              <div className="small">
+                <meter min={0} max={1} value={k.confidence} /> {Math.round(k.confidence * 100)}% · ✓{k.successes} ✗{k.failures} · {k.verified_runs} verified run(s)
+                {k.last_success_at ? ` · last ${new Date(k.last_success_at).toLocaleString()}` : ''}
+              </div>
+              <div className="row">
+                <button onClick={() => op({ op: 'verify', skill: k.id })} disabled={k.status === 'rejected'}>{t(lang, 'learnVerify')}</button>
+                <button onClick={() => op({ op: 'approve', skill: k.id })} disabled={k.status !== 'verified'}>{t(lang, 'learnApprove')}</button>
+                <button onClick={() => op({ op: 'reject', skill: k.id, reason: 'rejected from the Learning Studio' })}>{t(lang, 'learnReject')}</button>
+                <button onClick={() => { if (window.confirm(`${t(lang, 'learnDelete')} ${k.name}?`)) op({ op: 'delete', skill: k.id }); }}>{t(lang, 'learnDelete')}</button>
+                <button onClick={() => setSel(sel === k.id ? '' : k.id)}>{t(lang, 'learnInspect')}</button>
+              </div>
+              {sel === k.id && mem && <pre className="small wrap" dir="ltr" style={{ maxHeight: 240, overflow: 'auto' }}>{JSON.stringify({ steps: mem.steps, semantic: mem.semantic, failure_patterns: mem.failure_patterns, recovery: mem.recovery, evidence: mem.evidence, versions: mem.versions.map((v: any) => ({ v: v.version, status: v.status, note: v.note })) }, null, 2)}</pre>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3>{t(lang, 'learnDemos')}</h3>
+      <ul className="timeline">{(st?.demos ?? []).slice(-6).reverse().map((d) => <li key={d.id} className="small" dir="auto">{d.title} · {d.status} · {d.steps} steps ({d.corrected} corrected, {d.excluded} not learnable)</li>)}</ul>
+      <h3>{t(lang, 'learnCorrections')}</h3>
+      <ul className="timeline">{(st?.corrections ?? []).slice(-6).reverse().map((c, i) => <li key={i} className="small" dir="auto">{c.by}: {c.note}</li>)}</ul>
     </>
   );
 }

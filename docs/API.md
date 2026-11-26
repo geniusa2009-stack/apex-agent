@@ -66,6 +66,7 @@ Task fields:
 - `GET /insights`: failure classes and recovery outcomes, provider success rate by task type.
 - `GET /tools`: registry with `input_schema`, `permission`, `timeout`, `idempotent`.
 - `GET /browser`: browser service status (current URL/title/action/locator strategy/wait condition, recoveries).
+- `GET /learning` (`?memory=1` for the full skill memory), `POST /learning {op, …}`: Learning Studio. Supervisor operations on demonstrations and skills (see BROWSER.md, "Learning by demonstration"). Audited, with approvals enforced.
 - `POST /browser/tool`: operator access to the browser through APEX (which holds the controller lease). Body `{tool, args, idempotency_key?}`. Allowed: `browser.nav`, `browser.navigate`, `browser.observe`, `browser.history`, `browser.tabs`, `browser.links`, `browser.extract`, `browser.screenshot`, `browser.visual`, and `browser.editor` with `op` `detect`/`read`. Quiz/gate tools and editor writes return `403`. Actions that need approval return `409 approval_required` and are never approved here. A repeated `idempotency_key` returns the recorded result.
 - `GET /browser/navigation`: adaptive navigation engine state: `page`, `page_kind`, `container`, `scroll` (`top`, `height`, `client`), `strategy`, `target`, `failed_interactions`, `recovery`, `outcome`, `last_transition` (`from`, `to`, `how`, `verified`), `task_state`, recent `history` of attempts.
 - `GET /tool-executions?task_id=&limit=`: audit of tool calls (inputs redacted for credential-like keys).
