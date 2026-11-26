@@ -190,7 +190,12 @@ export class BrowserRuntime {
       restore: { urls: [], active: '' },
     };
     this.wireContext(s, context);
-    const page = await context.newPage();
+    // With CDP we are joining the user's authenticated browser. Prefer a
+    // visible QUREO lesson tab over the APEX dashboard or a blank tab so a
+    // browser task starts on the actual learning page the user opened.
+    // We never inspect cookies, storage, or hidden application state.
+    const existing = this.cdpUrl ? context.pages().find((p) => /^https:\/\/me-tp\.qureo\.education\//.test(p.url())) : undefined;
+    const page = existing ?? await context.newPage();
     this.addPage(s, page);
     s.page = page;
     s.active = s.pages.indexOf(page);

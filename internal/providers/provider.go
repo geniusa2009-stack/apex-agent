@@ -84,6 +84,10 @@ func ModelCaps(provider, model string) Capabilities {
 		return Capabilities{JSONMode: true, Code: 0.85, Reasoning: 0.85, Arabic: 0.85, ContextTokens: 1000000, SpeedClass: "medium", CostClass: "low"}
 	case provider == "cohere":
 		return Capabilities{JSONMode: true, Code: 0.72, Reasoning: 0.76, Arabic: 0.8, ContextTokens: 256000, SpeedClass: "medium", CostClass: "medium"}
+	case provider == "qwen":
+		return Capabilities{JSONMode: true, Code: 0.82, Reasoning: 0.8, Arabic: 0.72, ContextTokens: 128000, SpeedClass: "medium", CostClass: "low"}
+	case provider == "sambanova":
+		return Capabilities{JSONMode: true, Code: 0.78, Reasoning: 0.78, Arabic: 0.6, ContextTokens: 128000, SpeedClass: "fast", CostClass: "low"}
 	case strings.Contains(m, "coder"):
 		return Capabilities{JSONMode: true, Code: 0.6, Reasoning: 0.4, Arabic: 0.3, Local: true, ContextTokens: 32768, SpeedClass: "medium", CostClass: "free"}
 	case strings.Contains(m, "llama3") || strings.Contains(m, "llama-3"):

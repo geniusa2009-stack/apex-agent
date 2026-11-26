@@ -258,6 +258,30 @@ func TestCohereAdapter(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatibleCloudAdapters(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		new  func(config.ProviderConfig) *OpenAICompatible
+	}{
+		{"qwen", NewQwen}, {"sambanova", NewSambaNova},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, got, hdr := capture(t, 200, `{"model":"returned-model","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, nil)
+			p := tc.new(config.ProviderConfig{Name: tc.name, BaseURL: srv.URL, Model: "configured-model", APIKey: "test-secret", Timeout: time.Second})
+			resp, err := p.Chat(context.Background(), Request{Messages: []Message{{Role: "user", Content: "hello"}}, JSON: true})
+			if err != nil || resp.Text != "ok" || resp.Model != "returned-model" || resp.InputTokens != 4 || resp.OutputTokens != 2 {
+				t.Fatalf("bad response: %v %+v", err, resp)
+			}
+			if (*got)["_path"] != "/chat/completions" || hdr.Get("Authorization") != "Bearer test-secret" {
+				t.Fatalf("wrong OpenAI-compatible request: %v %v", *got, hdr)
+			}
+			if rf, _ := (*got)["response_format"].(map[string]any); rf["type"] != "json_object" {
+				t.Fatal("JSON mode not requested")
+			}
+		})
+	}
+}
+
 func TestOllamaAdapterAndProbe(t *testing.T) {
 	var chats int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

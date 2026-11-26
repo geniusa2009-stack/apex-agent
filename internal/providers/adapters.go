@@ -57,6 +57,63 @@ type oaiResp struct {
 	Model string `json:"model"`
 }
 
+// OpenAICompatible implements the common chat-completions contract used by Qwen
+// Cloud and SambaNova. It deliberately contains no vendor credentials or account
+// assumptions: each provider is fully configured through ProviderConfig.
+type OpenAICompatible struct {
+	cfg    config.ProviderConfig
+	client *http.Client
+}
+
+func NewQwen(cfg config.ProviderConfig) *OpenAICompatible {
+	if cfg.Name == "" {
+		cfg.Name = "qwen"
+	}
+	return &OpenAICompatible{cfg: cfg, client: newClient(cfg.Timeout)}
+}
+
+func NewSambaNova(cfg config.ProviderConfig) *OpenAICompatible {
+	if cfg.Name == "" {
+		cfg.Name = "sambanova"
+	}
+	return &OpenAICompatible{cfg: cfg, client: newClient(cfg.Timeout)}
+}
+
+func (p *OpenAICompatible) Name() string               { return p.cfg.Name }
+func (p *OpenAICompatible) Model(string) string        { return p.cfg.Model }
+func (p *OpenAICompatible) Configured() bool           { return p.cfg.APIKey != "" && p.cfg.BaseURL != "" }
+func (p *OpenAICompatible) CallTimeout() time.Duration { return p.cfg.Timeout }
+func (p *OpenAICompatible) Capabilities() Capabilities { return ModelCaps(p.Name(), p.cfg.Model) }
+
+func (p *OpenAICompatible) Probe(ctx context.Context) error {
+	return getProbe(ctx, p.client, p.Name(), strings.TrimRight(p.cfg.BaseURL, "/")+"/models", map[string]string{"Authorization": "Bearer " + p.cfg.APIKey})
+}
+
+func (p *OpenAICompatible) Chat(ctx context.Context, req Request) (*Response, error) {
+	body := map[string]any{
+		"model": p.cfg.Model, "messages": allMessages(req),
+		"temperature": req.Temperature, "max_tokens": maxTokens(req),
+	}
+	if req.JSON {
+		body["response_format"] = map[string]string{"type": "json_object"}
+	}
+	var out oaiResp
+	start := time.Now()
+	if err := postJSON(ctx, p.client, p.Name(), strings.TrimRight(p.cfg.BaseURL, "/")+"/chat/completions",
+		map[string]string{"Authorization": "Bearer " + p.cfg.APIKey}, body, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
+		return nil, &Error{Provider: p.Name(), Class: ClassEmpty, Msg: "no content"}
+	}
+	model := p.cfg.Model
+	if out.Model != "" {
+		model = out.Model
+	}
+	return &Response{Text: out.Choices[0].Message.Content, Provider: p.Name(), Model: model,
+		InputTokens: out.Usage.PromptTokens, OutputTokens: out.Usage.CompletionTokens, LatencyMS: ms(start)}, nil
+}
+
 func (g *Groq) Chat(ctx context.Context, req Request) (*Response, error) {
 	body := map[string]any{
 		"model":       g.cfg.Model,
@@ -436,6 +493,8 @@ func FromConfig(cfg *config.Config) []Provider {
 		NewGroq(cfg.Providers["groq"]),
 		NewGemini(cfg.Providers["gemini"]),
 		NewCohere(cfg.Providers["cohere"]),
+		NewQwen(cfg.Providers["qwen"]),
+		NewSambaNova(cfg.Providers["sambanova"]),
 		NewOllama(cfg.Providers["ollama"]),
 	}
 	for _, m := range cfg.OllamaExtraModels {

@@ -33,3 +33,34 @@ func TestLivenessDefaults(t *testing.T) {
 		t.Fatalf("defaults: %v %v %v %v", c.LLMCallTimeout, c.StepStallTimeout, c.StepMaxRetries, c.BackoffMax)
 	}
 }
+
+func TestCloudProviderSettingsLoadFromEnv(t *testing.T) {
+	t.Setenv("QWEN_API_KEY", "qwen-test")
+	t.Setenv("QWEN_BASE_URL", "http://qwen.test/v1")
+	t.Setenv("QWEN_MODEL", "qwen-test-model")
+	t.Setenv("SAMBANOVA_API_KEY", "samba-test")
+	t.Setenv("SAMBANOVA_BASE_URL", "http://samba.test/v1")
+	t.Setenv("SAMBANOVA_MODEL", "samba-test-model")
+	c := Load(t.TempDir())
+	for _, name := range []string{"qwen", "sambanova"} {
+		p := c.Providers[name]
+		if !p.Enabled || p.APIKey == "" || p.BaseURL == "" || p.Model == "" {
+			t.Fatalf("%s not loaded safely: %+v", name, p)
+		}
+	}
+}
+
+func TestQureoEngineSettingsLoadFromEnv(t *testing.T) {
+	t.Setenv("QUREO_ENGINE_URL", "http://127.0.0.1:18080")
+	t.Setenv("QUREO_ENGINE_TOKEN", "local-test-token")
+	c := Load(t.TempDir())
+	if c.QureoEngineURL != "http://127.0.0.1:18080" || c.QureoEngineToken != "local-test-token" {
+		t.Fatalf("QUREO settings not loaded: %+v", c)
+	}
+	for _, secret := range c.Secrets() {
+		if secret == "local-test-token" {
+			return
+		}
+	}
+	t.Fatal("QUREO token must be redacted as a secret")
+}

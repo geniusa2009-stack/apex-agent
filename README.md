@@ -24,6 +24,13 @@ make install-service          # visible browser;  scripts/install-launchd.sh --h
 make uninstall-service
 ```
 
+### QUREO browser-control profile
+
+The optional QUREO profile attaches APEX to an already-authenticated dedicated
+Chromium session over CDP, using a separate local port and data directory. It
+does not import QUREO secrets and is intentionally the sole browser controller
+while active. See [QUREO control](docs/QUREO_CONTROL.md).
+
 ## Try it
 ```bash
 curl -s localhost:7070/api/v1/chat -H 'Content-Type: application/json' \

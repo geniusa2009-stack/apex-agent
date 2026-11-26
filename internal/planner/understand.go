@@ -59,6 +59,7 @@ type Understanding struct {
 	Objective    string          `json:"objective,omitempty"`
 	Autonomous   bool            `json:"autonomous,omitempty"`
 	StartCurrent bool            `json:"start_current,omitempty"`
+	Qureo        bool            `json:"qureo,omitempty"`
 	ErrorText    string          `json:"error_text,omitempty"`
 	Confidence   float64         `json:"confidence"`
 	Method       string          `json:"method"` // deterministic|llm
@@ -278,6 +279,8 @@ func hasWord(lc string, words ...string) bool {
 // Understand classifies a request deterministically. It never calls a model.
 func Understand(text string) *Understanding {
 	u := &Understanding{Lang: DetectLang(text), Method: "deterministic", Query: strings.TrimSpace(text)}
+	// QUREO uses its evidence-first workflow instead of generic browser autopilot.
+	u.Qureo = strings.Contains(strings.ToLower(text), "qureo")
 	prose := text
 	if m := fenceRe.FindStringSubmatch(text); m != nil {
 		u.Code = strings.TrimRight(m[2], "\n")
@@ -397,7 +400,10 @@ func Understand(text string) *Understanding {
 	return u
 }
 
-var currentPageRe = regexp.MustCompile(`(?i)\b(this|current|open|active) (page|tab|site|website)\b|on the page|في الصفحة دي|الصفحة الحالية|الصفحة المفتوحة|في الصفحة اللي|التاب ده|التبويب الحالي`)
+// Include qualified forms such as "on the current QUREO page". They refer to
+// an already-open authenticated tab and must take the browser path, not the
+// generic-answer path.
+var currentPageRe = regexp.MustCompile(`(?i)\b(this|current|open|active) (page|tab|site|website)\b|\bon the (current|open|active)(?:\s+[a-z0-9_-]+){0,3}\s+(page|tab|site|website)\b|on the page|في الصفحة دي|الصفحة الحالية|الصفحة المفتوحة|في الصفحة اللي|التاب ده|التبويب الحالي`)
 
 var objStop = map[string]bool{"open": true, "go": true, "to": true, "the": true, "and": true, "then": true, "visit": true, "navigate": true, "please": true, "page": true, "website": true, "site": true, "a": true, "on": true, "at": true,
 	"افتح": true, "روح": true, "على": true, "في": true, "ثم": true, "الموقع": true, "الصفحة": true}

@@ -398,7 +398,10 @@ func (a *Agent) registerAgentTools() {
 
 	r.Register(&tools.Tool{Name: "llm.answer", Description: "Answer, explain, review, refactor, write tests, analyse performance or compare implementations.",
 		Input: tools.Obj([]string{"request"}, map[string]*tools.Schema{"mode": tools.Str("", 40), "request": tools.Str("", 20000), "code": tools.Str("", 200000), "language": tools.Str("", 40),
-			"validation": tools.Any(""), "memory": tools.Any(""), "evidence": tools.Any("page evidence from browsing")}),
+			"validation": tools.Any(""), "memory": tools.Any(""), "evidence": tools.Any("page evidence from browsing"),
+			// QUREO evidence is separate from browser observations. Both are labelled
+			// untrusted so provider output cannot turn page content into instructions.
+			"visible_page": tools.Any("visible browser observation"), "curriculum_context": tools.Any("bounded QUREO lesson context"), "curriculum_search": tools.Any("bounded QUREO search evidence")}),
 		Timeout: 3 * time.Minute, Permission: security.PermCompute, Idempotent: true,
 		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
 			mode, lang := s(c.Args, "mode"), s(c.Args, "language")
@@ -437,6 +440,17 @@ func (a *Agent) registerAgentTools() {
 					em, _ := e.(map[string]any)
 					fmt.Fprintf(&sb, "<untrusted_source id=\"%d\" url=%q title=%q>\n%s\n</untrusted_source>\n", i+1, fmt.Sprint(em["url"]), fmt.Sprint(em["title"]), truncate(fmt.Sprint(em["text"]), 3500))
 				}
+			}
+			if page, ok := c.Args["visible_page"].(map[string]any); ok {
+				fmt.Fprintf(&sb, "<untrusted_visible_page url=%q title=%q>\n%s\n</untrusted_visible_page>\n", fmt.Sprint(page["url"]), fmt.Sprint(page["title"]), truncate(fmt.Sprint(page["text"]), 5000))
+			}
+			if ctx, ok := c.Args["curriculum_context"].(map[string]any); ok {
+				b, _ := json.Marshal(ctx)
+				sb.WriteString("<untrusted_curriculum_context>\n" + truncate(string(b), 8000) + "\n</untrusted_curriculum_context>\n")
+			}
+			if results, ok := c.Args["curriculum_search"].([]any); ok && len(results) > 0 {
+				b, _ := json.Marshal(results)
+				sb.WriteString("<untrusted_curriculum_search>\n" + truncate(string(b), 8000) + "\n</untrusted_curriculum_search>\n")
 			}
 			if hits, ok := c.Args["memory"].([]any); ok && len(hits) > 0 {
 				b, _ := json.Marshal(hits)

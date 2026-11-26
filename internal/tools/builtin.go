@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/apex-agent/apex/internal/execution"
 	"github.com/apex-agent/apex/internal/memory"
 	"github.com/apex-agent/apex/internal/metrics"
+	"github.com/apex-agent/apex/internal/qureo"
 	"github.com/apex-agent/apex/internal/research"
 	"github.com/apex-agent/apex/internal/security"
 	"github.com/apex-agent/apex/internal/workspace"
@@ -29,6 +31,7 @@ type Deps struct {
 	Guard     *security.PathGuard
 	Metrics   *metrics.Registry
 	Workspace *workspace.Manager
+	Qureo     *qureo.Client
 }
 
 var languages = []string{"python", "javascript", "typescript", "bash", "c", "cpp", "go", "dart", "sql", "html", "css",
@@ -78,6 +81,74 @@ func targetLabel(args map[string]any) string {
 
 // RegisterBuiltins registers browser, research, code, file, memory and metrics tools.
 func RegisterBuiltins(r *Registry, d Deps) {
+	// ---------- QUREO curriculum service ----------
+	// These tools only exchange bounded, visible-page evidence with the local
+	// QUREO backend. Browser credentials and cookies never cross this boundary.
+	toMap := func(v any) (map[string]any, error) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		var out map[string]any
+		err = json.Unmarshal(b, &out)
+		return out, err
+	}
+	needQureo := func() error {
+		if d.Qureo == nil || !d.Qureo.Configured() {
+			return errors.New("QUREO curriculum service is not configured")
+		}
+		return nil
+	}
+	r.Register(&Tool{Name: "qureo.current_context", Description: "Match the currently visible QUREO page to collected curriculum evidence. Send visible URL, title, and bounded visible text only.",
+		Input:   Obj([]string{"url"}, map[string]*Schema{"url": Str("visible QUREO URL", 2048), "title": Str("visible page title", 500), "text": Str("visible page text", 20000)}),
+		Timeout: 15 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			if err := needQureo(); err != nil {
+				return nil, err
+			}
+			out, err := d.Qureo.CurrentContext(ctx, strArg(c.Args, "url"), strArg(c.Args, "title"), strArg(c.Args, "text"))
+			if err != nil {
+				return nil, err
+			}
+			return toMap(out)
+		}})
+	r.Register(&Tool{Name: "qureo.search_curriculum", Description: "Search stored, user-accessible QUREO curriculum passages. Results are evidence, not answers.",
+		Input:   Obj([]string{"query"}, map[string]*Schema{"query": Str("grounded question or visible exercise text", 300), "topic": Str("optional topic", 120), "chapter_id": Num("optional chapter id", 0, 1e12), "limit": Num("result limit", 1, 25)}),
+		Timeout: 15 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			if err := needQureo(); err != nil {
+				return nil, err
+			}
+			out, err := d.Qureo.SearchCurriculum(ctx, strArg(c.Args, "query"), strArg(c.Args, "topic"), int64(numArg(c.Args, "chapter_id", 0)), int(numArg(c.Args, "limit", 8)))
+			if err != nil {
+				return nil, err
+			}
+			return toMap(map[string]any{"results": out})
+		}})
+	r.Register(&Tool{Name: "qureo.lesson_evidence", Description: "Retrieve bounded, source-grounded evidence for a collected lesson by ID.",
+		Input:   Obj([]string{"lesson_id"}, map[string]*Schema{"lesson_id": Num("collected lesson id", 1, 1e12), "query": Str("visible exercise terms", 300)}),
+		Timeout: 15 * time.Second, Permission: security.PermRead, Idempotent: true, Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			if err := needQureo(); err != nil {
+				return nil, err
+			}
+			out, err := d.Qureo.LessonEvidence(ctx, int64(numArg(c.Args, "lesson_id", 0)), strArg(c.Args, "query"))
+			if err != nil {
+				return nil, err
+			}
+			return toMap(out)
+		}})
+	r.Register(&Tool{Name: "qureo.record_automated_attempt", Description: "Record a platform-verified automated attempt. This never counts as human mastery.",
+		Input:   Obj([]string{"question_text", "proposed_solution", "verification_result"}, map[string]*Schema{"fingerprint": Str("optional SHA-256 exercise fingerprint", 64), "exercise_type": Str("exercise type", 80), "question_text": Str("visible exercise text", 4000), "proposed_solution": Str("candidate code or option", 20000), "verification_result": Enum("visible result", "verified", "rejected", "failed", "unverified"), "failure_reason": Str("visible feedback", 2000), "execution_duration_ms": Num("visible run time", 0, 1800000), "provider": Str("chosen provider", 200), "model": Str("chosen model", 200), "strategy": Str("grounded strategy", 200), "source_url": Str("visible lesson URL", 2048)}),
+		Timeout: 15 * time.Second, Permission: security.PermWrite, Idempotent: false, Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			if err := needQureo(); err != nil {
+				return nil, err
+			}
+			in := qureo.Attempt{Fingerprint: strArg(c.Args, "fingerprint"), ExerciseType: strArg(c.Args, "exercise_type"), QuestionText: strArg(c.Args, "question_text"), ProposedSolution: strArg(c.Args, "proposed_solution"), VerificationResult: strArg(c.Args, "verification_result"), FailureReason: strArg(c.Args, "failure_reason"), ExecutionDurationMS: numArg(c.Args, "execution_duration_ms", 0), Provider: strArg(c.Args, "provider"), Model: strArg(c.Args, "model"), Strategy: strArg(c.Args, "strategy"), SourceURL: strArg(c.Args, "source_url")}
+			out, err := d.Qureo.RecordAttempt(ctx, in)
+			if err != nil {
+				return nil, err
+			}
+			return toMap(out)
+		}})
+
 	// ---------- Browser ----------
 	browserCall := func(path string) Handler {
 		return func(ctx context.Context, c *Call) (map[string]any, error) {

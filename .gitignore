@@ -1,6 +1,7 @@
 /data/
 /bin/
 .env
+.env.qureo
 node_modules/
 dashboard/dist/
 browser-service/artifacts/

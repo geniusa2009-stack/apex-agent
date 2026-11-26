@@ -142,6 +142,17 @@ func Build(u *Understanding) *Plan {
 		add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "research"}, Purpose: "deliver cited answer", Verify: Verify{Kind: "answer"}})
 
 	case IntentBrowse:
+		if u.Qureo && u.StartCurrent {
+			p.Strategy = "qureo-evidence-first"
+			p.Summary = "Observe the current visible QUREO page, retrieve only collected curriculum evidence, and answer from that evidence. No hidden state, automatic submission, or generic autopilot is used."
+			add(PlanStep{Ref: "obs", Tool: "browser.observe", Args: map[string]any{"mode": "full", "max_text": 20000.0, "focus": u.Objective}, Purpose: "observe visible QUREO lesson and exercise", Verify: Verify{Kind: "none"}})
+			// browser.observe returns its full visible state under "page".
+			add(PlanStep{Ref: "ctx", Tool: "qureo.current_context", Args: map[string]any{}, From: map[string]string{"url": "obs.page.url", "title": "obs.page.title", "text": "obs.page.text"}, Purpose: "retrieve matched collected lesson context", Verify: Verify{Kind: "none"}})
+			add(PlanStep{Ref: "search", Tool: "qureo.search_curriculum", Args: map[string]any{"query": u.Objective, "limit": 8.0}, Purpose: "retrieve relevant curriculum evidence", Verify: Verify{Kind: "none"}, Optional: true})
+			add(PlanStep{Ref: "gen", Tool: "llm.answer", Args: map[string]any{"mode": "browse", "request": u.Objective}, From: map[string]string{"visible_page": "obs", "curriculum_context": "ctx", "curriculum_search": "search.results"}, Purpose: "explain only from visible and retrieved evidence", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "text"}}})
+			add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "qureo_evidence"}, Purpose: "report evidence-grounded answer", Verify: Verify{Kind: "answer"}})
+			break
+		}
 		if u.Autonomous {
 			p.Strategy = "autonomous-browse"
 			start := first(u.URLs)

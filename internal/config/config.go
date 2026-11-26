@@ -55,6 +55,8 @@ type Config struct {
 	StepStallTimeout  time.Duration
 	StepMaxRetries    int
 	BackoffMax        time.Duration
+	QureoEngineURL    string
+	QureoEngineToken  string `json:"-"`
 }
 
 // Secrets returns every configured secret value so the logger can redact them.
@@ -67,6 +69,9 @@ func (c *Config) Secrets() []string {
 	}
 	if c.APIToken != "" {
 		out = append(out, c.APIToken)
+	}
+	if c.QureoEngineToken != "" {
+		out = append(out, c.QureoEngineToken)
 	}
 	return out
 }
@@ -151,7 +156,7 @@ func Load(root string) *Config {
 		LogLevel:          env("APEX_LOG_LEVEL", "info"),
 		SearchProvider:    env("APEX_SEARCH_PROVIDER", "duckduckgo"),
 		SearXNGURL:        os.Getenv("APEX_SEARXNG_URL"),
-		ProviderOrder:     splitList(env("APEX_PROVIDER_ORDER", "groq,gemini,cohere,ollama"), ","),
+		ProviderOrder:     splitList(env("APEX_PROVIDER_ORDER", "gemini,groq,qwen,sambanova,cohere,ollama"), ","),
 		MaxRetries:        envInt("APEX_PROVIDER_MAX_RETRIES", 2),
 		ChatWait:          envDur("APEX_CHAT_WAIT", 120*time.Second),
 		OllamaExtraModels: splitList(os.Getenv("OLLAMA_EXTRA_MODELS"), ","),
@@ -163,6 +168,8 @@ func Load(root string) *Config {
 		StepStallTimeout:  envDur("APEX_STEP_STALL_TIMEOUT", 10*time.Minute),
 		StepMaxRetries:    envInt("APEX_STEP_MAX_RETRIES", 2),
 		BackoffMax:        envDur("APEX_BACKOFF_MAX", 8*time.Second),
+		QureoEngineURL:    env("QUREO_ENGINE_URL", "http://127.0.0.1:8080"),
+		QureoEngineToken:  os.Getenv("QUREO_ENGINE_TOKEN"),
 		Providers:         map[string]ProviderConfig{},
 	}
 	c.Providers["groq"] = ProviderConfig{Name: "groq", BaseURL: env("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
@@ -171,6 +178,12 @@ func Load(root string) *Config {
 		Model: env("GEMINI_MODEL", "gemini-2.5-flash"), APIKey: os.Getenv("GEMINI_API_KEY"), Timeout: timeout}
 	c.Providers["cohere"] = ProviderConfig{Name: "cohere", BaseURL: env("COHERE_BASE_URL", "https://api.cohere.com/v2"),
 		Model: env("COHERE_MODEL", "command-a-03-2025"), APIKey: os.Getenv("COHERE_API_KEY"), Timeout: timeout}
+	// Qwen Cloud and SambaNova expose OpenAI-compatible chat-completions APIs.
+	// Model and endpoint remain explicit configuration because availability varies by account and region.
+	c.Providers["qwen"] = ProviderConfig{Name: "qwen", BaseURL: env("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+		Model: env("QWEN_MODEL", "qwen-plus"), APIKey: os.Getenv("QWEN_API_KEY"), Timeout: timeout}
+	c.Providers["sambanova"] = ProviderConfig{Name: "sambanova", BaseURL: env("SAMBANOVA_BASE_URL", "https://api.sambanova.ai/v1"),
+		Model: env("SAMBANOVA_MODEL", "Meta-Llama-3.3-70B-Instruct"), APIKey: os.Getenv("SAMBANOVA_API_KEY"), Timeout: timeout}
 	c.Providers["ollama"] = ProviderConfig{Name: "ollama", BaseURL: env("OLLAMA_BASE_URL", "http://localhost:11434"),
 		Model: env("OLLAMA_MODEL", "qwen2.5-coder:3b"), CodeModel: env("OLLAMA_CODE_MODEL", ""), Timeout: envDur("OLLAMA_TIMEOUT", 180*time.Second),
 		FirstTokenTimeout: envDur("OLLAMA_FIRST_TOKEN_TIMEOUT", 120*time.Second), StallTimeout: envDur("OLLAMA_STALL_TIMEOUT", 30*time.Second), Seed: envInt("OLLAMA_SEED", 0)}

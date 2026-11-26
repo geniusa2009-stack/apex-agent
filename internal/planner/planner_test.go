@@ -26,6 +26,8 @@ func TestUnderstandEnglishAndArabic(t *testing.T) {
 		{"ابحث عن ميزات بايثون 3.13", IntentResearch, "ar", "python"},
 		{"open https://example.com and click \"More information\"", IntentBrowse, "en", ""},
 		{"https://example.com", IntentBrowse, "en", ""},
+		{"On the current QUREO page, inspect the visible Python exercise", IntentBrowse, "en", "python"},
+		{"في الصفحة الحالية افتح التمرين الظاهر", IntentBrowse, "ar", ""},
 		{"what do you remember about linked lists", IntentMemory, "en", ""},
 		{"explain recursion", IntentGeneral, "en", ""},
 		{"validate this\n```sql\nselec * frm t;\n```", IntentCodeValidate, "en", "sql"},
@@ -77,6 +79,19 @@ func TestPlanToolSelection(t *testing.T) {
 		if got := tools(Build(Understand(in))); got != want {
 			t.Errorf("plan(%q) = %s; want %s", in, got, want)
 		}
+	}
+}
+
+func TestQureoCurrentPageUsesEvidencePlanNotAutopilot(t *testing.T) {
+	p := Build(Understand("On the current QUREO page, inspect the visible Python exercise"))
+	if p.Strategy != "qureo-evidence-first" {
+		t.Fatalf("strategy = %q", p.Strategy)
+	}
+	if got, want := tools(p), "browser.observe,qureo.current_context,qureo.search_curriculum,llm.answer,answer.compose"; got != want {
+		t.Fatalf("tools = %s; want %s", got, want)
+	}
+	if got, want := p.Steps[1].From["url"], "obs.page.url"; got != want {
+		t.Fatalf("QUREO context must consume observed page URL: %q", got)
 	}
 }
 
