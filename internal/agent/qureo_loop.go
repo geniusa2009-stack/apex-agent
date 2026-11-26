@@ -122,8 +122,10 @@ func (a *Agent) qureoSetStep(s *qureo.Session, step string) {
 	s.Step = step
 	s.Touch()
 	a.saveQureoSession(s)
+	// Snapshot while the lock is held: the session is written concurrently by the worker.
+	data := a.qureoSessionData(s)
 	l.mu.Unlock()
-	a.publish("qureo.session", "", a.qureoSessionData(s))
+	a.publish("qureo.session", "", data)
 }
 
 // call runs one QUREO tool inside the session and returns its output.
@@ -179,8 +181,10 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		s.Cycles++
 		s.CurrentURL = url
 		s.Touch()
+		// Snapshot while the lock is held: the session is written concurrently by the worker.
+		data := a.qureoSessionData(s)
 		l.mu.Unlock()
-		a.publish("qureo.session", "", a.qureoSessionData(s))
+		a.publish("qureo.session", "", data)
 
 		// A test page looks like an exercise page — it even has an editor — but its questions are answered as an
 		// assessment, never as ordinary exercises, or the two would fight over the same screen. A numbered question on
@@ -259,8 +263,10 @@ func (a *Agent) qureoFinish(s *qureo.Session, state, reason string) {
 	l.mu.Lock()
 	s.Finish(state, reason)
 	a.saveQureoSession(s)
+	// Snapshot while the lock is held: the session is written concurrently by the worker.
+	data := a.qureoSessionData(s)
 	l.mu.Unlock()
-	a.publish("qureo.session", "", a.qureoSessionData(s))
+	a.publish("qureo.session", "", data)
 }
 
 // qureoRecover reconnects the browser after a recoverable connection failure.
@@ -998,8 +1004,10 @@ func (a *Agent) qureoSolveOne(ctx context.Context, s *qureo.Session, url string,
 			s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]), Statement: shortStatement(ex),
 				Code: code, VerifiedBy: fmt.Sprint(ver["verified_by"]), Attempts: attempts, Reason: reason})
 			a.saveQureoSession(s)
+			// Snapshot while the lock is held: the session is written concurrently by the worker.
+			data := a.qureoSessionData(s)
 			l.mu.Unlock()
-			a.publish("qureo.session", "", a.qureoSessionData(s))
+			a.publish("qureo.session", "", data)
 			return sessionResult{}
 		}
 		// The platform ran the program but showed no verdict and the page carries no expected result to compare
@@ -1135,8 +1143,10 @@ func (a *Agent) qureoRunShownProgram(ctx context.Context, s *qureo.Session, url 
 				Code: "(shown program, unchanged)", VerifiedBy: "platform_error_demonstration", Attempts: 1,
 				Reason: "the platform displayed the error the exercise asks to find: " + shownError})
 			a.saveQureoSession(s)
+			// Snapshot while the lock is held: the session is written concurrently by the worker.
+			data := a.qureoSessionData(s)
 			l.mu.Unlock()
-			a.publish("qureo.session", "", a.qureoSessionData(s))
+			a.publish("qureo.session", "", data)
 			return sessionResult{}
 		}
 		a.qureoRecordFailed(s, url, idx, nil, "the shown program produced no visible error to confirm the demonstration")
@@ -1149,8 +1159,10 @@ func (a *Agent) qureoRunShownProgram(ctx context.Context, s *qureo.Session, url 
 		s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: idx, Fingerprint: fmt.Sprint(ex["fingerprint"]), Statement: shortStatement(ex),
 			Code: "(shown program, unchanged)", VerifiedBy: "platform_result_of_shown_program", Attempts: 1, Reason: "the platform shows " + expected})
 		a.saveQureoSession(s)
+		// Snapshot while the lock is held: the session is written concurrently by the worker.
+		data := a.qureoSessionData(s)
 		l.mu.Unlock()
-		a.publish("qureo.session", "", a.qureoSessionData(s))
+		a.publish("qureo.session", "", data)
 		return sessionResult{}
 	}
 	a.qureoRecordFailed(s, url, idx, nil, fmt.Sprintf("the shown program ran but the result area does not show an expected output (%v)", lines))
