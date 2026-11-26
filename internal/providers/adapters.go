@@ -270,6 +270,9 @@ func (o *Ollama) Chat(ctx context.Context, req Request) (*Response, error) {
 		"stream":   true, // streamed so a stalled generation is detected instead of waiting forever
 		"options":  map[string]any{"temperature": req.Temperature, "num_predict": maxTokens(req)},
 	}
+	if o.cfg.Seed != 0 {
+		body["options"].(map[string]any)["seed"] = o.cfg.Seed // reproducible sampling for evaluations
+	}
 	if req.JSON {
 		body["format"] = "json"
 	}

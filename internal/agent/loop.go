@@ -487,7 +487,8 @@ func (a *Agent) stageAct(ctx context.Context, t *memory.Task, cp *Checkpoint, st
 		}
 	}
 	if p, ok := act.Output["_provider"].(map[string]any); ok {
-		cp.LLM = append(cp.LLM, LLMUse{Step: step.Ref, Provider: fmt.Sprint(p["provider"]), Model: fmt.Sprint(p["model"]), LatencyMS: toF(p["latency_ms"])})
+		cp.LLM = append(cp.LLM, LLMUse{Step: step.Ref, Provider: fmt.Sprint(p["provider"]), Model: fmt.Sprint(p["model"]), LatencyMS: toF(p["latency_ms"]),
+			InputTokens: int(toF(p["input_tokens"])), OutputTokens: int(toF(p["output_tokens"]))})
 	}
 	sum := fmt.Sprintf("%s → ok in %.0fms", sel.Tool, act.DurationMS)
 	kind := "evidence"
@@ -670,6 +671,19 @@ func (a *Agent) stageReflect(ctx context.Context, t *memory.Task, cp *Checkpoint
 type observerKey struct{}
 
 // extendForApproval turns an autopilot "needs_approval" result into an approval-gated action plus a resumed autopilot.
+// changesetsOf lists applied change sets in plan order (for reporting and rollback).
+func changesetsOf(cp *Checkpoint) []string {
+	var ids []string
+	for i, st := range cp.Plan.Steps {
+		if st.Tool == "workspace.apply" && i < len(cp.States) && cp.States[i].Status == memory.StepSucceeded {
+			if id, ok := cp.States[i].Output["changeset_id"].(string); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
 func extendForApproval(step planner.PlanStep, act ActOutput) []planner.PlanStep {
 	if step.Tool != "browser.autopilot" || act.Err != nil || act.Output["status"] != "needs_approval" {
 		return nil
@@ -699,6 +713,28 @@ func (a *Agent) repairFor(cp *Checkpoint, step planner.PlanStep, act ActOutput, 
 	}
 	u := cp.Understanding
 	switch {
+	case u != nil && u.Intent == planner.IntentCodeProject && ((step.Tool == "workspace.test" && step.Ref == "test" && act.Err == nil) || (step.Tool == "workspace.preview" && act.Err != nil)):
+		// Repair only from evidence: failing test output, or the concrete reason the edits could not be applied.
+		feedback := map[string]string{"failure": "test.run", "previous_diff": "prev.changes"}
+		if step.Tool == "workspace.preview" {
+			feedback = map[string]string{}
+		}
+		feedback["info"], feedback["files"] = "ws.info", "ctx.files"
+		fix := planner.PlanStep{Ref: "gen", Tool: "llm.project_edit", Args: map[string]any{"request": u.Query, "attempt": float64(cp.Repairs + 1), "edit_error": firstNonEmpty(act.Error, "")},
+			From: feedback, Purpose: fmt.Sprintf("repair %d from %s", cp.Repairs+1, map[bool]string{true: "edit application error", false: "failing tests"}[step.Tool == "workspace.preview"]),
+			Verify: planner.Verify{Kind: "non_empty", Params: map[string]any{"key": "edits"}}}
+		ws, _ := step.Args["path"].(string)
+		steps := []planner.PlanStep{fix,
+			{Ref: "prev", Tool: "workspace.preview", Args: map[string]any{"path": ws}, From: map[string]string{"edits": "gen.edits"}, Purpose: "validate and diff the repair", Verify: planner.Verify{Kind: "none"}},
+			{Ref: "apply", Tool: "workspace.apply", Args: map[string]any{}, From: map[string]string{"changeset_id": "prev.changeset_id"}, Purpose: "apply the repair (new rollback point)", Verify: planner.Verify{Kind: "none"}},
+			{Ref: "test", Tool: "workspace.test", Args: map[string]any{"path": ws, "phase": "verify"}, From: map[string]string{"after": "apply.changeset_id"},
+				Purpose: "re-run tests after repair", Verify: planner.Verify{Kind: "exit_zero"}},
+		}
+		if step.Tool == "workspace.preview" {
+			// the failed preview is retried in place of the original preview step; apply/test follow in the plan already
+			steps = steps[:2]
+		}
+		return steps, "repairing from real evidence"
 	case step.Tool == "code.run" && step.Ref == "run_ind":
 		if u == nil || u.Intent != planner.IntentCodeGenerate || act.Err != nil {
 			// Only a program that actually ran and failed is repaired; tool errors (e.g. no tests to append) are not.

@@ -53,6 +53,21 @@ func Build(u *Understanding) *Plan {
 		p.Strategy, p.Summary = "respond", "Greeting: reply directly, no tools needed."
 		add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "greeting"}, Purpose: "reply", Verify: Verify{Kind: "answer"}})
 
+	case IntentCodeProject:
+		p.Strategy = "inspect-plan-edit-verify"
+		p.Summary = "Inspect the project, run the baseline tests, retrieve relevant files, propose minimal search/replace edits, preview diffs, apply with a rollback point, run the project's tests, repair only from real failures."
+		ws := u.Workspace
+		add(PlanStep{Ref: "ws", Tool: "workspace.inspect", Args: map[string]any{"path": ws}, Purpose: "understand the project", Verify: Verify{Kind: "none"}})
+		add(PlanStep{Ref: "base", Tool: "workspace.test", Args: map[string]any{"path": ws, "phase": "baseline"}, Purpose: "baseline build/tests before editing", Verify: Verify{Kind: "none"}, Optional: true})
+		add(PlanStep{Ref: "ctx", Tool: "workspace.context", Args: map[string]any{"path": ws, "query": u.Query}, Purpose: "read the relevant files", Verify: Verify{Kind: "none"}})
+		add(PlanStep{Ref: "gen", Tool: "llm.project_edit", Args: map[string]any{"request": u.Query}, From: map[string]string{"info": "ws.info", "files": "ctx.files", "baseline": "base.run"},
+			Purpose: "plan and write minimal edits", Verify: Verify{Kind: "non_empty", Params: map[string]any{"key": "edits"}}})
+		add(PlanStep{Ref: "prev", Tool: "workspace.preview", Args: map[string]any{"path": ws}, From: map[string]string{"edits": "gen.edits"}, Purpose: "validate paths and show the diff", Verify: Verify{Kind: "none"}})
+		add(PlanStep{Ref: "apply", Tool: "workspace.apply", Args: map[string]any{}, From: map[string]string{"changeset_id": "prev.changeset_id"}, Purpose: "apply with a rollback point", Verify: Verify{Kind: "none"}})
+		add(PlanStep{Ref: "test", Tool: "workspace.test", Args: map[string]any{"path": ws, "phase": "verify"}, From: map[string]string{"after": "apply.changeset_id"},
+			Purpose: "run the project's tests after the change", Verify: Verify{Kind: "exit_zero"}})
+		add(PlanStep{Ref: "answer", Tool: "answer.compose", Args: map[string]any{"kind": "project"}, Purpose: "report changed files, diffs and test results", Verify: Verify{Kind: "answer"}})
+
 	case IntentCodeValidate:
 		p.Strategy, p.Summary = "validate", fmt.Sprintf("Validate %s code statically; no execution.", nz(u.Language, "the"))
 		add(PlanStep{Ref: "val", Tool: "code.validate", Args: map[string]any{"language": nz(u.Language, "python"), "code": u.Code}, Purpose: "syntax validation", Verify: Verify{Kind: "none"}})

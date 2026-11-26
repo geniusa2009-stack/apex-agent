@@ -99,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/browser/disconnect", s.browserControl("disconnect"))
 	mux.HandleFunc("POST /api/v1/browser/reconnect", s.browserControl("reconnect"))
 	mux.HandleFunc("GET /api/v1/insights", s.insights)
+	mux.HandleFunc("POST /api/v1/workspace/rollback/{id}", s.workspaceRollback)
 	mux.HandleFunc("GET /api/v1/resources", s.resources)
 	mux.HandleFunc("GET /api/v1/health", s.health)
 	mux.HandleFunc("GET /api/v1/metrics", s.metrics)
@@ -533,6 +534,16 @@ func (s *Server) browserControl(op string) http.HandlerFunc {
 		s.Store.Audit("user", "browser."+op, "", nil)
 		writeJSON(w, 200, out)
 	}
+}
+
+func (s *Server) workspaceRollback(w http.ResponseWriter, r *http.Request) {
+	out, err := s.Tools.Execute(r.Context(), "workspace.rollback", &tools.Call{Args: map[string]any{"changeset_id": r.PathValue("id")}, Approved: true})
+	if err != nil {
+		writeErr(w, 422, "rollback_failed", err.Error())
+		return
+	}
+	s.Store.Audit("user", "workspace.rollback", r.PathValue("id"), nil)
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) insights(w http.ResponseWriter, r *http.Request) {

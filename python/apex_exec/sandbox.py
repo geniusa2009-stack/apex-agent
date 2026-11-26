@@ -127,6 +127,7 @@ def run_isolated(
     extra_writable: list[str] | None = None,
     extra_denied_reads: list[str] | None = None,
     env_extra: dict | None = None,
+    cwd: str | None = None,
 ) -> ProcResult:
     res = ProcResult()
     env = {
@@ -170,7 +171,7 @@ def run_isolated(
     start = time.monotonic()
     try:
         proc = subprocess.Popen(
-            cmd, cwd=workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cmd, cwd=cwd or workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=preexec, start_new_session=True,
         )
     except FileNotFoundError as e:

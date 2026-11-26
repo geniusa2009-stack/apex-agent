@@ -25,6 +25,7 @@ import (
 	"github.com/apex-agent/apex/internal/security"
 	"github.com/apex-agent/apex/internal/semantic"
 	"github.com/apex-agent/apex/internal/tools"
+	"github.com/apex-agent/apex/internal/workspace"
 )
 
 // App is a fully wired APEX instance.
@@ -136,7 +137,9 @@ func New(cfg *config.Config, o Options) (*App, error) {
 	}
 	rs := &research.Service{Search: searcher, Fetcher: fetcher}
 	reg := tools.NewRegistry(store, m, bus, log)
-	tools.RegisterBuiltins(reg, tools.Deps{Browser: bc, Sandbox: sandbox, Research: rs, Store: store, Guard: security.NewPathGuard(cfg.WorkspacePaths), Metrics: m})
+	guard := security.NewPathGuard(cfg.WorkspacePaths)
+	wsm := workspace.NewManager(guard, filepath.Join(cfg.DataDir, "workspace-backups"))
+	tools.RegisterBuiltins(reg, tools.Deps{Browser: bc, Sandbox: sandbox, Research: rs, Store: store, Guard: guard, Metrics: m, Workspace: wsm})
 	aopt := agent.Options{Workers: cfg.Workers, TaskDeadline: cfg.TaskDeadline, MaxRetries: cfg.StepMaxRetries, StallTimeout: cfg.StepStallTimeout}
 	if o.AgentOpt != nil {
 		aopt = *o.AgentOpt

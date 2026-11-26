@@ -24,11 +24,13 @@ type StepState struct {
 
 // LLMUse records which provider/model served a step.
 type LLMUse struct {
-	Step      string   `json:"step"`
-	Provider  string   `json:"provider"`
-	Model     string   `json:"model"`
-	LatencyMS float64  `json:"latency_ms"`
-	Fallbacks []string `json:"fallbacks,omitempty"`
+	Step         string   `json:"step"`
+	Provider     string   `json:"provider"`
+	Model        string   `json:"model"`
+	LatencyMS    float64  `json:"latency_ms"`
+	Fallbacks    []string `json:"fallbacks,omitempty"`
+	InputTokens  int      `json:"input_tokens,omitempty"`
+	OutputTokens int      `json:"output_tokens,omitempty"`
 }
 
 // Checkpoint is everything needed to resume a task after a restart.

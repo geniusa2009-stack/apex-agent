@@ -124,3 +124,27 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "…"
 }
+
+// ProjectResult is the outcome of a build/test command run on a sandboxed copy of a workspace.
+type ProjectResult struct {
+	OK             bool     `json:"ok"`
+	ExitCode       *int     `json:"exit_code"`
+	Stdout         string   `json:"stdout"`
+	Stderr         string   `json:"stderr"`
+	TimedOut       bool     `json:"timed_out"`
+	MemoryExceeded bool     `json:"memory_exceeded"`
+	DurationMS     float64  `json:"duration_ms"`
+	Sandbox        string   `json:"sandbox"`
+	Argv           []string `json:"argv"`
+	Error          string   `json:"error,omitempty"`
+}
+
+// ProjectRun runs a whitelisted build/test command on a temporary copy of path (the workspace itself is not written).
+func (s *Sandbox) ProjectRun(ctx context.Context, path string, argv []string, timeout time.Duration) (*ProjectResult, error) {
+	var out ProjectResult
+	err := s.call(ctx, map[string]any{"op": "project_run", "path": path, "argv": argv, "timeout_s": timeout.Seconds()}, &out, timeout+60*time.Second)
+	if err == nil && out.Error != "" {
+		return &out, fmt.Errorf("%s", out.Error)
+	}
+	return &out, err
+}

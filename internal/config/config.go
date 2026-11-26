@@ -21,6 +21,7 @@ type ProviderConfig struct {
 	Enabled           bool          `json:"enabled"`
 	FirstTokenTimeout time.Duration `json:"first_token_timeout,omitempty"`
 	StallTimeout      time.Duration `json:"stall_timeout,omitempty"`
+	Seed              int           `json:"seed,omitempty"`
 }
 
 // Config is the full service configuration.
@@ -168,7 +169,7 @@ func Load(root string) *Config {
 		Model: env("COHERE_MODEL", "command-a-03-2025"), APIKey: os.Getenv("COHERE_API_KEY"), Timeout: timeout}
 	c.Providers["ollama"] = ProviderConfig{Name: "ollama", BaseURL: env("OLLAMA_BASE_URL", "http://localhost:11434"),
 		Model: env("OLLAMA_MODEL", "qwen2.5-coder:3b"), CodeModel: env("OLLAMA_CODE_MODEL", ""), Timeout: envDur("OLLAMA_TIMEOUT", 180*time.Second),
-		FirstTokenTimeout: envDur("OLLAMA_FIRST_TOKEN_TIMEOUT", 120*time.Second), StallTimeout: envDur("OLLAMA_STALL_TIMEOUT", 30*time.Second)}
+		FirstTokenTimeout: envDur("OLLAMA_FIRST_TOKEN_TIMEOUT", 120*time.Second), StallTimeout: envDur("OLLAMA_STALL_TIMEOUT", 30*time.Second), Seed: envInt("OLLAMA_SEED", 0)}
 	for k, p := range c.Providers {
 		p.Enabled = p.APIKey != "" || k == "ollama"
 		if k == "ollama" && env("OLLAMA_ENABLED", "true") == "false" {

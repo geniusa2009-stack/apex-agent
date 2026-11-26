@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 func main() {
@@ -23,9 +24,13 @@ func main() {
 	switch os.Args[1] {
 	case "memory":
 		err = runMemoryEval(ctx, envOr("OLLAMA_BASE_URL", "http://localhost:11434"), filepath.Join("docs", "eval", "MEMORY.md"))
+	case "programming-validate":
+		err = validateHarness(ctx)
 	case "programming":
-		label := envOr("APEX_EVAL_LABEL", "phase2")
-		err = runProgrammingEval(ctx, label, filepath.Join("docs", "eval", "programming-"+label+".json"))
+		label := envOr("APEX_EVAL_LABEL", "B-independent-tests")
+		dctx, cancel := context.WithTimeout(ctx, envDurOr("APEX_EVAL_DEADLINE", 150*time.Minute)) // every evaluation has a deadline
+		defer cancel()
+		err = runProgrammingEval(dctx, label, filepath.Join("docs", "eval", "programming-"+label+".json"))
 	case "providers":
 		err = runProviderEval(ctx, filepath.Join("docs", "eval", "PROVIDERS.md"))
 	case "programming-report":
@@ -38,4 +43,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "eval failed:", err)
 		os.Exit(1)
 	}
+}
+
+func envDurOr(k string, d time.Duration) time.Duration {
+	if v, err := time.ParseDuration(os.Getenv(k)); err == nil {
+		return v
+	}
+	return d
 }

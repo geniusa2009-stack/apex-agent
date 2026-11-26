@@ -80,6 +80,13 @@ func signatures(lang, code string) []string {
 	return out
 }
 
+func truncList(v any, n int) any {
+	if l, ok := v.([]any); ok && len(l) > n {
+		return l[:n]
+	}
+	return v
+}
+
 func langName(lang string) string {
 	if lang == "ar" {
 		return "Arabic"
@@ -114,7 +121,8 @@ func (a *Agent) chat(ctx context.Context, taskType, lang, user string, maxTokens
 }
 
 func provMeta(r *providers.Response) map[string]any {
-	return map[string]any{"provider": r.Provider, "model": r.Model, "latency_ms": r.LatencyMS, "attempts": r.Attempts, "fallbacks": r.Fallbacks}
+	return map[string]any{"provider": r.Provider, "model": r.Model, "latency_ms": r.LatencyMS, "attempts": r.Attempts, "fallbacks": r.Fallbacks,
+		"input_tokens": r.InputTokens, "output_tokens": r.OutputTokens}
 }
 
 func s(args map[string]any, k string) string {
@@ -328,6 +336,64 @@ func (a *Agent) registerAgentTools() {
 				return nil, errors.New("model returned no tests")
 			}
 			return map[string]any{"code": code, "language": lang, "tests": tests, "signatures": sigs, "_provider": provMeta(resp)}, nil
+		}})
+
+	r.Register(&tools.Tool{Name: "llm.project_edit", Description: "Plan and write minimal multi-file edits (SEARCH/REPLACE blocks) for a project, grounded in its files and real test output.",
+		Input: tools.Obj([]string{"request"}, map[string]*tools.Schema{"request": tools.Str("", 20000), "info": tools.Any(""), "files": tools.Any(""), "baseline": tools.Any(""),
+			"failure": tools.Any(""), "previous_diff": tools.Any(""), "edit_error": tools.Str("", 4000), "attempt": tools.Num("", 0, 10)}),
+		Timeout: 4 * time.Minute, Permission: security.PermCompute, Idempotent: true,
+		Handler: func(ctx context.Context, c *tools.Call) (map[string]any, error) {
+			ulang := a.taskLang(ctx, c.TaskID)
+			var sb strings.Builder
+			sb.WriteString("You are changing an existing project. Make the SMALLEST correct change that satisfies the request. Do not reformat or rename unrelated code.\n")
+			sb.WriteString("First write `Plan:` with 1-5 bullets (files to change and why). Then output edits in EXACTLY this format, nothing else after it:\n")
+			sb.WriteString("FILE: relative/path\n<<<<<<< SEARCH\n(exact existing lines, copied verbatim, enough to be unique)\n=======\n(replacement lines)\n>>>>>>> REPLACE\n\n")
+			sb.WriteString("NEW FILE: relative/path\n```\n(full content)\n```\n\nDELETE FILE: relative/path   (only if the request requires deleting)\n\n")
+			if info, ok := c.Args["info"].(map[string]any); ok {
+				b, _ := json.Marshal(map[string]any{"languages": info["languages"], "frameworks": info["frameworks"], "commands": info["commands"], "files": truncList(info["files"], 200)})
+				sb.WriteString("Project: " + string(b) + "\n")
+			}
+			if files, ok := c.Args["files"].([]any); ok {
+				sb.WriteString("\nRelevant files (current content):\n")
+				for _, f := range files {
+					fm, _ := f.(map[string]any)
+					fmt.Fprintf(&sb, "--- %v ---\n%s\n", fm["path"], truncate(fmt.Sprint(fm["content"]), 12000))
+				}
+			}
+			if b, ok := c.Args["baseline"].(map[string]any); ok {
+				fmt.Fprintf(&sb, "\nBaseline test run before any change: ok=%v exit=%v\n%s\n", b["ok"], b["exit_code"], truncate(fmt.Sprint(b["stdout"])+"\n"+fmt.Sprint(b["stderr"]), 3000))
+			}
+			if d, ok := c.Args["previous_diff"].([]any); ok && len(d) > 0 {
+				sb.WriteString("\nYour previous change (already applied):\n")
+				for _, x := range d {
+					xm, _ := x.(map[string]any)
+					sb.WriteString(truncate(fmt.Sprint(xm["diff"]), 4000) + "\n")
+				}
+			}
+			if f, ok := c.Args["failure"].(map[string]any); ok {
+				fmt.Fprintf(&sb, "\nThe project's tests FAILED after that change (exit=%v). Fix the cause shown here; SEARCH blocks must match the files as they are NOW (after your previous change):\n%s\n",
+					f["exit_code"], truncate(fmt.Sprint(f["stdout"])+"\n"+fmt.Sprint(f["stderr"]), 5000))
+			}
+			if e := s(c.Args, "edit_error"); e != "" {
+				sb.WriteString("\nYour previous edits could NOT be applied: " + e + "\nCopy SEARCH text exactly from the current file content shown above.\n")
+			}
+			fmt.Fprintf(&sb, "\nRequest (%s): %s\n", langName(ulang), s(c.Args, "request"))
+			resp, err := a.chat(ctx, providers.TaskCode, "en", sb.String(), 3000)
+			if err != nil {
+				return nil, err
+			}
+			text := resp.Text
+			plan := ""
+			if i := strings.Index(text, "FILE:"); i > 0 {
+				plan = strings.TrimSpace(text[:strings.LastIndex(text[:i], "\n")+1])
+				if j := strings.LastIndex(text[:i], "\n"); j >= 0 {
+					text = text[j+1:]
+				}
+			}
+			if !strings.Contains(text, "FILE:") {
+				return map[string]any{"edits": "", "plan": plan, "_provider": provMeta(resp)}, nil
+			}
+			return map[string]any{"edits": text, "plan": plan, "_provider": provMeta(resp)}, nil
 		}})
 
 	r.Register(&tools.Tool{Name: "llm.answer", Description: "Answer, explain, review, refactor, write tests, analyse performance or compare implementations.",
@@ -772,6 +838,59 @@ func (a *Agent) compose(ctx context.Context, c *tools.Call) (map[string]any, err
 		}
 		out["sources"] = sources
 		out["verification"] = map[string]any{"status": status, "verified": auto["verified"], "llm_calls": auto["llm_calls"]}
+		failNote()
+	case "project":
+		base, _ := o["base"]["run"].(map[string]any)
+		final, _ := o["test"]["run"].(map[string]any)
+		ids := changesetsOf(cp)
+		if plan, _ := o["gen"]["plan"].(string); plan != "" {
+			sb.WriteString(plan + "\n\n")
+		}
+		if len(ids) == 0 {
+			sb.WriteString(L("No changes were applied.", "لم يتم تطبيق أي تغييرات."))
+		} else {
+			sb.WriteString(L("**Changed files:**\n", "**الملفات المعدّلة:**\n"))
+			seen := map[string]bool{}
+			for i, st := range cp.Plan.Steps {
+				if st.Tool != "workspace.preview" || i >= len(cp.States) || cp.States[i].Status != memory.StepSucceeded {
+					continue
+				}
+				ch, _ := cp.States[i].Output["changes"].([]any)
+				for _, c := range ch {
+					cm, _ := c.(map[string]any)
+					key := fmt.Sprint(cm["op"], cm["path"], cm["new_hash"])
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					fmt.Fprintf(&sb, "- %v `%v` (+%v −%v)\n", cm["op"], cm["path"], cm["added"], cm["removed"])
+				}
+			}
+			if ch, ok := o["prev"]["changes"].([]any); ok {
+				sb.WriteString("\n```diff\n")
+				for _, c := range ch {
+					cm, _ := c.(map[string]any)
+					sb.WriteString(truncate(fmt.Sprint(cm["diff"]), 3000))
+				}
+				sb.WriteString("```\n")
+			}
+			fmt.Fprintf(&sb, L("\nRollback points (newest last): %s — `POST /api/v1/workspace/rollback/{id}`\n", "\nنقاط الاسترجاع (الأحدث في الآخر): %s — `POST /api/v1/workspace/rollback/{id}`\n"), strings.Join(ids, ", "))
+		}
+		if base != nil {
+			fmt.Fprintf(&sb, L("\nBaseline tests before the change: %s (exit %v)\n", "\nالاختبارات قبل التغيير: %s (رمز الخروج %v)\n"), map[bool]string{true: "pass", false: "fail"}[base["ok"] == true], base["exit_code"])
+		}
+		if final != nil {
+			if final["ok"] == true {
+				fmt.Fprintf(&sb, L("✅ **Tests after the change passed** (`%v`, exit 0, run in the sandbox).", "✅ **نجحت الاختبارات بعد التغيير** (`%v`، رمز الخروج 0، داخل البيئة المعزولة)."), o["test"]["command"])
+			} else {
+				fmt.Fprintf(&sb, L("❌ **Tests after the change failed** (`%v`, exit %v):\n```\n%s\n```", "❌ **فشلت الاختبارات بعد التغيير** (`%v`، رمز الخروج %v):\n```\n%s\n```"), o["test"]["command"], final["exit_code"],
+					truncate(fmt.Sprint(final["stdout"])+"\n"+fmt.Sprint(final["stderr"]), 1500))
+			}
+			out["tested"] = final["ok"] == true
+		} else {
+			sb.WriteString(L("\n⚠️ Tests were not run after the change.", "\n⚠️ لم يتم تشغيل الاختبارات بعد التغيير."))
+		}
+		out["changesets"] = ids
 		failNote()
 	case "memory":
 		hits, _ := o["mem"]["hits"].([]any)

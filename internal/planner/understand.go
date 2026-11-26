@@ -5,6 +5,8 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -24,10 +26,11 @@ const (
 	IntentBrowse       = "browse"
 	IntentMemory       = "memory_query"
 	IntentGeneral      = "general"
+	IntentCodeProject  = "code_project" // multi-file change in an authorized workspace
 )
 
 // AllIntents is the closed set the LLM classifier may return.
-var AllIntents = []string{IntentGreeting, IntentCodeRun, IntentCodeValidate, IntentCodeGenerate, IntentCodeDebug, IntentCodeExplain,
+var AllIntents = []string{IntentCodeProject, IntentGreeting, IntentCodeRun, IntentCodeValidate, IntentCodeGenerate, IntentCodeDebug, IntentCodeExplain,
 	IntentResearch, IntentBrowse, IntentMemory, IntentGeneral}
 
 // BrowserAction is a parsed user-requested browser interaction.
@@ -52,6 +55,7 @@ type Understanding struct {
 	Constraints  []string        `json:"constraints,omitempty"`
 	Actions      []BrowserAction `json:"actions,omitempty"`
 	Normalized   string          `json:"normalized,omitempty"` // English gloss of Arabic programming vocabulary (original text kept)
+	Workspace    string          `json:"workspace,omitempty"`  // project directory for multi-file engineering
 	Objective    string          `json:"objective,omitempty"`
 	Autonomous   bool            `json:"autonomous,omitempty"`
 	StartCurrent bool            `json:"start_current,omitempty"`
@@ -297,6 +301,22 @@ func Understand(text string) *Understanding {
 		u.ErrorText = prose
 	}
 
+	// Workspace engineering: a project directory plus project wording (or an absolute path) and no pasted code.
+	if u.Code == "" && len(u.URLs) == 0 {
+		if m := wsPathRe.FindStringSubmatch(prose); m != nil {
+			path := strings.TrimRight(m[1], ".,;:)")
+			if _, ok := containsAny(lp, projectWords); ok || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~/") {
+				if strings.HasPrefix(path, "~/") {
+					if h, err := os.UserHomeDir(); err == nil {
+						path = filepath.Join(h, path[2:])
+					}
+				}
+				u.Intent, u.Confidence, u.Workspace = IntentCodeProject, 0.85, path
+				u.Outcome = "minimal multi-file change, verified by the project's own build/tests, with diffs and a rollback point"
+				return u
+			}
+		}
+	}
 	// Greeting: short message dominated by a greeting word.
 	if _, ok := containsAny(lp, greetingWords); ok && len([]rune(strings.TrimSpace(prose))) < 40 && u.Code == "" && len(u.URLs) == 0 {
 		u.Intent, u.Confidence = IntentGreeting, 0.95
@@ -393,6 +413,9 @@ func objectiveWords(s string) int {
 	}
 	return n
 }
+
+var wsPathRe = regexp.MustCompile(`(?:^|\s)((?:/|~/|\./|\.\./)[^\s"'،,]+|[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)+/?)`)
+var projectWords = []string{"project", "repo", "repository", "workspace", "codebase", "folder", "directory", "module", "package", "مشروع", "المشروع", "الريبو", "الفولدر", "المجلد", "البروجكت"}
 
 var researchPrefix = regexp.MustCompile(`(?i)^(please\s+)?(search( the web)?( for)?|research|look up|find information (about|on)|ابحث( عن| في)?|بحث عن|معلومات عن)\s*`)
 

@@ -17,16 +17,18 @@ import (
 	"github.com/apex-agent/apex/internal/metrics"
 	"github.com/apex-agent/apex/internal/research"
 	"github.com/apex-agent/apex/internal/security"
+	"github.com/apex-agent/apex/internal/workspace"
 )
 
 // Deps are the subsystems the built-in tools use. Any may be nil (tool then reports unavailable).
 type Deps struct {
-	Browser  *browser.Client
-	Sandbox  *execution.Sandbox
-	Research *research.Service
-	Store    *memory.Store
-	Guard    *security.PathGuard
-	Metrics  *metrics.Registry
+	Browser   *browser.Client
+	Sandbox   *execution.Sandbox
+	Research  *research.Service
+	Store     *memory.Store
+	Guard     *security.PathGuard
+	Metrics   *metrics.Registry
+	Workspace *workspace.Manager
 }
 
 var languages = []string{"python", "javascript", "typescript", "bash", "c", "cpp", "go", "dart", "sql", "html", "css",
@@ -315,6 +317,127 @@ func RegisterBuiltins(r *Registry, d Deps) {
 			// Verify the write by reading it back.
 			back, err := os.ReadFile(p)
 			return map[string]any{"path": p, "bytes": len(content), "verified": err == nil && string(back) == content}, nil
+		}})
+
+	// ---------- Workspace engineering ----------
+	ws := func() (*workspace.Manager, error) {
+		if d.Workspace == nil {
+			return nil, errors.New("workspace engineering not configured")
+		}
+		return d.Workspace, nil
+	}
+	r.Register(&Tool{Name: "workspace.inspect", Description: "Inspect a project: tree, languages, frameworks, manifests, build/test commands, git status.",
+		Input: Obj([]string{"path"}, map[string]*Schema{"path": Str("workspace directory", 4096)}), Permission: security.PermRead, Idempotent: true,
+		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			m, err := ws()
+			if err != nil {
+				return nil, err
+			}
+			info, err := m.Inspect(ctx, strArg(c.Args, "path"))
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"info": info}, nil
+		}})
+	r.Register(&Tool{Name: "workspace.context", Description: "Retrieve the files most relevant to a request (contents within a size budget).",
+		Input:      Obj([]string{"path", "query"}, map[string]*Schema{"path": Str("", 4096), "query": Str("", 20000), "max_files": Num("", 1, 40)}),
+		Permission: security.PermRead, Idempotent: true,
+		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			m, err := ws()
+			if err != nil {
+				return nil, err
+			}
+			files, err := m.Relevant(ctx, strArg(c.Args, "path"), strArg(c.Args, "query"), int(numArg(c.Args, "max_files", 8)), 60000)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"files": files}, nil
+		}})
+	r.Register(&Tool{Name: "workspace.test", Description: "Run the project's test (or build) command in the sandbox on a copy of the workspace.",
+		Input: Obj([]string{"path"}, map[string]*Schema{"path": Str("", 4096), "kind": Enum("command kind", "test", "build", "lint"), "phase": Str("baseline|verify", 20),
+			"after": Str("change set this run verifies (makes re-tests after new changes distinct actions)", 64)}),
+		Timeout: 10 * time.Minute, Permission: security.PermCompute, Idempotent: true,
+		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			m, err := ws()
+			if err != nil {
+				return nil, err
+			}
+			info, err := m.Inspect(ctx, strArg(c.Args, "path"))
+			if err != nil {
+				return nil, err
+			}
+			kind := strArg(c.Args, "kind")
+			if kind == "" {
+				kind = "test"
+			}
+			argv := info.Commands[kind]
+			if len(argv) == 0 {
+				argv = info.Commands["build"]
+			}
+			if len(argv) == 0 {
+				return nil, fmt.Errorf("no %s command detected for this project", kind)
+			}
+			res, err := d.Sandbox.ProjectRun(ctx, info.Root, argv, 5*time.Minute)
+			if err != nil && res == nil {
+				return nil, err
+			}
+			return map[string]any{"run": res, "phase": strArg(c.Args, "phase"), "command": strings.Join(argv, " ")}, nil
+		}})
+	r.Register(&Tool{Name: "workspace.preview", Description: "Parse proposed edits (FILE/NEW FILE/DELETE FILE with SEARCH/REPLACE blocks), validate paths, and produce unified diffs without writing.",
+		Input:      Obj([]string{"path", "edits"}, map[string]*Schema{"path": Str("", 4096), "edits": Str("edit text", 400000)}),
+		Permission: security.PermRead, Idempotent: true,
+		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			m, err := ws()
+			if err != nil {
+				return nil, err
+			}
+			edits, err := workspace.ParseEdits(strArg(c.Args, "edits"))
+			if err != nil {
+				return nil, err
+			}
+			cs, err := m.Preview(strArg(c.Args, "path"), edits)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"changeset_id": cs.ID, "changes": cs.Files, "deletes": cs.Deletes}, nil
+		}})
+	r.Register(&Tool{Name: "workspace.apply", Description: "Apply a previewed change set: re-checks files for user modifications, creates a rollback point, writes atomically. Deletions require approval.",
+		Input:      Obj([]string{"changeset_id"}, map[string]*Schema{"changeset_id": Str("", 64), "deletes": Num("", 0, 10000)}),
+		Permission: security.PermWrite, Idempotent: true,
+		NeedsApproval: func(args map[string]any) (bool, string) {
+			if d.Workspace != nil {
+				if cs := d.Workspace.Pending(strArg(args, "changeset_id")); cs != nil && cs.Deletes > 0 {
+					return true, fmt.Sprintf("change set deletes %d file(s)", cs.Deletes)
+				}
+			}
+			return false, ""
+		},
+		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			m, err := ws()
+			if err != nil {
+				return nil, err
+			}
+			cs, err := m.Apply(strArg(c.Args, "changeset_id"))
+			if err != nil {
+				return nil, err
+			}
+			var paths []string
+			for _, f := range cs.Files {
+				paths = append(paths, f.Op+" "+f.Path)
+			}
+			return map[string]any{"applied": true, "changeset_id": cs.ID, "files": paths, "rollback_id": cs.ID}, nil
+		}})
+	r.Register(&Tool{Name: "workspace.rollback", Description: "Restore the files of an applied change set from its rollback point.",
+		Input: Obj([]string{"changeset_id"}, map[string]*Schema{"changeset_id": Str("", 64)}), Permission: security.PermWrite, Idempotent: true,
+		Handler: func(ctx context.Context, c *Call) (map[string]any, error) {
+			m, err := ws()
+			if err != nil {
+				return nil, err
+			}
+			if err := m.Rollback(strArg(c.Args, "changeset_id")); err != nil {
+				return nil, err
+			}
+			return map[string]any{"rolled_back": strArg(c.Args, "changeset_id")}, nil
 		}})
 
 	// ---------- Memory & metrics ----------
