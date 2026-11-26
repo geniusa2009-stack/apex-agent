@@ -239,6 +239,10 @@ describe('verified skill execution (course lab)', () => {
     const el = { tag: 'a', role: 'link', name: 'الانتقال إلى المراجعة', text: 'الانتقال إلى المراجعة', href: 'https://x.test/chapter/1/review', region: 'main', context: [], in_menu: false };
     assert.equal(policyViolation(el, 'autonomous')?.kind, 'assessment', 'chapter reviews are outside autonomous execution');
     assert.equal(policyViolation(el, 'operator'), null);
+    const chapter = { ...el, tag: 'button', role: 'button', name: '2 الحسابات والنصوص CLEAR', text: '2\nالحسابات والنصوص\nCLEAR', href: '' };
+    assert.equal(policyViolation(chapter, 'autonomous'), null, '"calculations" (الحسابات) is not "account" (الحساب)');
+    assert.equal(policyViolation({ ...chapter, name: 'الحساب', text: 'الحساب' }, 'autonomous')?.kind, 'account');
+    assert.equal(policyViolation({ ...chapter, name: 'تسجيل الخروج', text: 'تسجيل الخروج' }, 'operator')?.kind, 'sign_out');
     assert.deepEqual(await clicks(), []);
     assert.equal((await skillState('next-chapter')).status, 'active');
   });

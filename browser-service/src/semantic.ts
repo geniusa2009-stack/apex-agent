@@ -79,8 +79,13 @@ export async function pageState(page: Page): Promise<PageState> {
 /** A short form of a page state for action records. */
 export const brief = (p?: PageState) => (p ? { url: p.url, title: p.title.slice(0, 80), landmarks: p.landmarks, naming: p.landmark_text.slice(0, 160), login: p.login } : undefined);
 
-const SIGNOUT = /\b(log ?out|sign ?out|log ?off)\b|تسجيل الخروج|خروج|ログアウト/i;
-const ACCOUNT = /\b(account|profile|settings|preferences|password|billing|subscription|my page)\b|الحساب|حسابي|الملف الشخصي|الإعدادات|كلمة المرور|マイページ|設定/i;
+// Arabic terms are matched as whole words (\b does not work for Arabic): الحساب is "account" but الحسابات is
+// "calculations", a chapter title.
+const AR = (words: string) => new RegExp(`(?:^|[\\s\\p{P}\\p{S}])(?:${words})(?=$|[\\s\\p{P}\\p{S}])`, 'u');
+const SIGNOUT = /\b(log ?out|sign ?out|log ?off)\b|ログアウト/i;
+const SIGNOUT_AR = AR('تسجيل الخروج|خروج|الخروج');
+const ACCOUNT = /\b(account|profile|settings|preferences|password|billing|subscription|my page)\b|マイページ|設定/i;
+const ACCOUNT_AR = AR('الحساب|حسابي|حسابك|الملف الشخصي|الإعدادات|كلمة المرور');
 const RESET = /\b(restart|reset|retry|try again|start over|redo)\b|ابدأ من البداية|أعد المحاولة|إعادة المحاولة|إعادة التعيين|إعادة البدء|من البداية|やり直/i;
 // chapter reviews are quizzes too (QUREO: مراجعة pages hold graded questions and a start-over control)
 const ASSESSMENT = /\b(test|exam|quiz|assessment|review)\b|テスト|試験|اختبار|امتحان|مراجعة/i;
@@ -95,10 +100,10 @@ export function policyViolation(el: ResolvedElement, policy: Policy): Violation 
     path = el.href ? new URL(el.href).pathname : '';
   } catch {}
   const op = policy === 'operator';
-  if (SIGNOUT.test(label) || /log-?out|sign-?out|logoff/i.test(path)) return { kind: 'sign_out', reason: `"${el.name}" signs out`, approvable: op };
+  if (SIGNOUT.test(label) || SIGNOUT_AR.test(label) || /log-?out|sign-?out|logoff/i.test(path)) return { kind: 'sign_out', reason: `"${el.name}" signs out`, approvable: op };
   if (isIrreversible(label)) return { kind: 'destructive', reason: `"${el.name}" looks irreversible`, approvable: op };
   if (op) return null;
-  if (ACCOUNT.test(label) || /account|profile|settings|password/i.test(path)) return { kind: 'account', reason: `"${el.name}" is account management`, approvable: false };
+  if (ACCOUNT.test(label) || ACCOUNT_AR.test(label) || /account|profile|settings|password/i.test(path)) return { kind: 'account', reason: `"${el.name}" is account management`, approvable: false };
   if (el.region.startsWith('banner') && (el.role !== 'link' || el.in_menu)) return { kind: 'account', reason: `"${el.name}" is a header control (account and menus are outside autonomous execution)`, approvable: false };
   if (RESET.test(label)) return { kind: 'reset', reason: `"${el.name}" could reset progress`, approvable: false };
   if (ASSESSMENT.test(label) || ASSESSMENT.test(path)) return { kind: 'assessment', reason: `"${el.name}" leads to a graded assessment`, approvable: false };
