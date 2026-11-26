@@ -303,7 +303,10 @@ func (a *Agent) runAutopilot(ctx context.Context, c *tools.Call) (map[string]any
 			d = ap.decideVisual(ctx, view)
 		}
 		if d == nil {
-			d, err = ap.decideLLM(ctx, view)
+			// Keep a reserve before the task deadline so a slow model ends the run as "incomplete" with its trajectory, not as a lost step.
+			lctx, lcancel := reserveBeforeDeadline(ctx, 20*time.Second)
+			d, err = ap.decideLLM(lctx, view)
+			lcancel()
 			if err != nil || d == nil {
 				status = "incomplete"
 				reason = "no grounded action found"
@@ -353,6 +356,14 @@ func (a *Agent) runAutopilot(ctx context.Context, c *tools.Call) (map[string]any
 		out["resume"] = map[string]any{"steps": ap.steps, "evidence": ap.evidence, "goals": ap.goals}
 	}
 	return out, nil
+}
+
+// reserveBeforeDeadline returns a context that ends `reserve` before ctx's deadline (when there is room for it).
+func reserveBeforeDeadline(ctx context.Context, reserve time.Duration) (context.Context, context.CancelFunc) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > 2*reserve {
+		return context.WithDeadline(ctx, dl.Add(-reserve))
+	}
+	return context.WithCancel(ctx)
 }
 
 func targetOf(c *pageControl) map[string]any {
@@ -416,7 +427,9 @@ func (ap *autopilot) checkSatisfied(ctx context.Context, v pageView) {
 		if g.Act && len(ap.steps) > 0 {
 			// Action goals are satisfied only by a verified action on a control matching the goal.
 			last := ap.steps[len(ap.steps)-1]
-			if last.Verified && last.Action != "observe" && last.Action != "extract" && containsAny(last.Target, g.Terms) != "" {
+			// Following a link is navigation, never the effect of a state-changing goal ("add … to the cart" is not done by opening the cart).
+			navOnly := strings.HasPrefix(last.Target, "link ") && stateChangeRe.MatchString(g.Text)
+			if last.Verified && last.Action != "observe" && last.Action != "extract" && !navOnly && containsAny(last.Target, g.Terms) != "" {
 				term = containsAny(last.Target, g.Terms)
 			}
 		} else if term == "" && len(ap.steps) > 0 {

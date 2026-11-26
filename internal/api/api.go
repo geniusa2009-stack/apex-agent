@@ -464,11 +464,18 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	bh, berr := s.Browser.Health(ctx)
 	status := "ok"
 	free := s.Store.DiskFreeMB()
-	if !dbOK || (free >= 0 && free < 512) {
+	reasons := []string{}
+	if !dbOK {
+		reasons = append(reasons, "database_unreachable")
+	}
+	if free >= 0 && free < 512 {
+		reasons = append(reasons, "low_disk")
+	}
+	if len(reasons) > 0 {
 		status = "degraded"
 	}
 	out := map[string]any{
-		"status": status, "version": Version, "uptime_s": int(time.Since(s.Started).Seconds()), "go": runtime.Version(),
+		"status": status, "degraded_reasons": reasons, "version": Version, "uptime_s": int(time.Since(s.Started).Seconds()), "go": runtime.Version(),
 		"database": map[string]any{"ok": dbOK, "disk_free_mb": free, "last_write_error": s.Store.LastError()}, "browser": bh, "browser_ok": berr == nil && bh["connected"] == true,
 		"providers_available": s.Router.AnyAvailable(), "global_stop": s.Agent.Stopped(), "running_tasks": s.Agent.RunningTasks(), "hold": s.Agent.HoldReason(),
 		"memory": s.Store.Stats(ctx),

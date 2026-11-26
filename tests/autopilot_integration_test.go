@@ -6,6 +6,7 @@ package tests
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -174,4 +175,36 @@ func TestAutonomousBrowsingPausesBeforeIrreversibleStep(t *testing.T) {
 	if done.State != memory.StateCompleted || !strings.Contains(done.Result, "Order placed") {
 		t.Fatalf("state=%s %s\n%s", done.State, done.StateReason, done.Result)
 	}
+}
+
+// Regression (found by the P2 smoke run): "add X to the cart" was reported done after merely following the "Cart"
+// link. A state-changing goal may only be reported done if the effect really happened (checked server-side).
+func TestAutopilotNoFalseSuccessForStateChangingGoal(t *testing.T) {
+	br, lab := startLiveBrowser(t)
+	e := newEnv(t, envOpts{browserURL: br})
+	if r, err := http.Get(lab + "/lab/reset"); err == nil {
+		r.Body.Close()
+	}
+	task := e.wait(e.submit("open "+lab+"/shop and add the USB-C Cable to the cart").ID, 90*time.Second)
+	r, err := http.Get(lab + "/lab/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	var st struct{ Cart []string }
+	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	added := false
+	for _, s := range st.Cart {
+		added = added || s == "CB-05"
+	}
+	claimsDone := strings.Contains(task.Result, "**done**")
+	if claimsDone && !added {
+		t.Fatalf("autopilot claimed success but the cart is %v:\n%s", st.Cart, task.Result)
+	}
+	if strings.Contains(task.Result, `click link "Cart" → navigated`) && claimsDone {
+		t.Fatalf("navigation to the cart counted as adding:\n%s", task.Result)
+	}
+	t.Logf("claimsDone=%v added=%v cart=%v", claimsDone, added, st.Cart)
 }

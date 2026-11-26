@@ -4,6 +4,9 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { files, sites } from './sites.ts';
+import { labState2, siteApis2, sites2 } from './sites2.ts';
+import { heldout } from './heldout.ts';
+export { labState2 } from './sites2.ts';
 
 const NM = new URL('../node_modules/', import.meta.url).pathname;
 
@@ -128,6 +131,34 @@ require(['vs/editor/editor.main'], function () {
     if (files[url.pathname]) {
       res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="report.txt"' });
       return res.end(files[url.pathname]);
+    }
+    const api2 = siteApis2[url.pathname];
+    if (api2) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(api2(url.searchParams)));
+    }
+    if (url.pathname.startsWith('/tracker')) {
+      const html = heldout.tracker(url.pathname);
+      if (html) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(html);
+      }
+    }
+    const site2 = sites2[url.pathname];
+    if (site2) {
+      const html = site2(url.searchParams);
+      res.writeHead(html.includes('role="alert">Server error') ? 502 : 200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(html);
+    }
+    if (url.pathname === '/lab/state') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ cart: state.cart, submissions: state.submissions, clicks: state.clicks, ...labState2 }));
+    }
+    if (url.pathname === '/lab/reset') {
+      Object.assign(state, { submissions: 0, clicks: 0, cart: [] });
+      Object.assign(labState2, { theme: 'light', flakyHits: 0, wizard: {} });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end('{"ok":true}');
     }
     const site = sites[url.pathname];
     if (site) {

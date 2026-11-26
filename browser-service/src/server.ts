@@ -47,6 +47,10 @@ export function createApp(rt: BrowserRuntime): Server {
         case 'recover': await rt.healthCheck(); await rt.session(b.session); break;
         case 'disconnect': await rt.disconnect(); break;
         case 'reconnect': await rt.reconnect(); break;
+        case 'crash': // test hook for recovery benchmarks; disabled unless BROWSER_TEST_HOOKS=1
+          if (process.env.BROWSER_TEST_HOOKS !== '1') throw new ApiError(403, 'forbidden', 'test hooks are disabled');
+          await rt.crashBrowser();
+          break;
         default: throw new ApiError(422, 'invalid_request', 'op must be pause|resume|stop|recover|disconnect|reconnect');
       }
       return { ok: true, ...(await rt.status()) };

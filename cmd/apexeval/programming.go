@@ -174,6 +174,15 @@ func runProgrammingEval(ctx context.Context, label, out string) error {
 		}
 		wctx, cancel := context.WithTimeout(ctx, 7*time.Minute)
 		final, werr := a.Agent.Wait(wctx, t.ID)
+		// A resource hold (e.g. low disk) pauses tasks temporarily; keep waiting for the real outcome.
+		for werr == nil && final != nil && final.State == "paused" && strings.HasPrefix(final.StateReason, "hold: ") {
+			select {
+			case <-wctx.Done():
+				werr = wctx.Err()
+			case <-time.After(2 * time.Second):
+				final, werr = a.Agent.Wait(wctx, t.ID)
+			}
+		}
 		cancel()
 		r := progResult{ID: tk.ID, Lang: tk.Lang, Category: tk.Category, NL: tk.NL, Seconds: time.Since(start).Seconds(), IndepTests: "none"}
 		if werr != nil {

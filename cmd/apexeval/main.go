@@ -33,6 +33,12 @@ func main() {
 		dctx, cancel := context.WithTimeout(ctx, envDurOr("APEX_EVAL_DEADLINE", 150*time.Minute)) // every evaluation has a deadline
 		defer cancel()
 		err = runProgrammingEval(dctx, label, filepath.Join("docs", "eval", "programming-"+label+".json"))
+	case "browser":
+		dctx, cancel := context.WithTimeout(ctx, envDurOr("APEX_EVAL_DEADLINE", 120*time.Minute))
+		defer cancel()
+		err = runBrowserEval(dctx, filepath.Join("docs", "eval", envOr("APEX_EVAL_OUT", "BROWSER")+".json"))
+	case "browser-report":
+		err = summarizeBrowser(filepath.Join("docs", "eval", "BROWSER.json"), filepath.Join("docs", "eval", "BROWSER.md"))
 	case "providers":
 		err = runProviderEval(ctx, filepath.Join("docs", "eval", "PROVIDERS.md"))
 	case "programming-report":
