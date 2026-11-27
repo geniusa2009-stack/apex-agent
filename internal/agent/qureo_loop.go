@@ -432,6 +432,12 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 	}
 	pg, _ := page["page"].(map[string]any)
 	before := fmt.Sprint(pg["url"])
+	// Solving can reveal another lazy exercise before a next-page link exists.
+	// Re-read after preparation, and let the normal solver own the new editor.
+	if editors, _ := pg["editors"].([]any); len(editors) > 0 && a.qureoNextExercise(s, fmt.Sprint(pg["url"]), len(editors)) >= 0 {
+		a.qureoSetStep(s, "A newly revealed exercise is ready on the current page")
+		return true
+	}
 
 	// The link, not a label guess: the page states where it can go next and with which URL.
 	href, label := "", ""
@@ -993,7 +999,7 @@ func (a *Agent) qureoSolveOne(ctx context.Context, s *qureo.Session, url string,
 		}
 		if fmt.Sprint(ver["status"]) == "SOLVED" {
 			if _, err := a.qureoCall(ctx, s, "qureo.record_attempt", map[string]any{"check": ver, "exercise": ex, "code": code, "kind": kind,
-				"duration_ms": run["wait_ms"], "strategy": fmt.Sprint(cand["strategy"]), "provider": cand["provider"]}); err != nil {
+				"duration_ms": sessionDurationMS(run["wait_ms"]), "strategy": fmt.Sprint(cand["strategy"]), "provider": cand["provider"]}); err != nil {
 				a.log.Warn("qureo session: record attempt", "err", err)
 			}
 			l.mu.Lock()
@@ -1228,4 +1234,18 @@ func shortReason(s string) string {
 		s = string([]rune(s)[:300]) + "…"
 	}
 	return s
+}
+
+// Tool schemas consume JSON numbers even when an in-process handler returns int64.
+func sessionDurationMS(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	default:
+		return 0
+	}
 }

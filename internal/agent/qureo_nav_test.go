@@ -134,3 +134,38 @@ func TestQureoAdvanceReportsNoProgressWhenTheEngineFindsNothing(t *testing.T) {
 		t.Fatal("advance claimed progress although the engine found no forward control")
 	}
 }
+
+func TestQureoAdvanceKeepsNewlyRevealedExerciseOnCurrentPage(t *testing.T) {
+	f := newNavFake(t, false)
+	f.revealed = true
+	a := navAgent(t, f)
+	s := qureo.NewSession(qureo.DefaultLimits())
+	if !a.qureoAdvance(context.Background(), s) {
+		t.Fatal("new editor was mistaken for end of lesson")
+	}
+	for _, body := range f.navBodies {
+		if body["op"] == "advance" {
+			t.Fatal("left a page with unfinished work")
+		}
+	}
+}
+func TestQureoAdvanceDoesNotRepeatCompletedEditor(t *testing.T) {
+	f := newNavFake(t, false)
+	f.revealed = true
+	a := navAgent(t, f)
+	s := qureo.NewSession(qureo.DefaultLimits())
+	s.RecordSolved(qureo.Outcome{URL: "https://lab.test/chapter/5/lesson/1", EditorIndex: 0})
+	if a.qureoAdvance(context.Background(), s) {
+		t.Fatal("completed editor counted as fresh work")
+	}
+}
+func TestSessionDurationIsAJSONNumber(t *testing.T) {
+	for _, v := range []any{int64(450), int(450), float64(450)} {
+		if sessionDurationMS(v) != float64(450) {
+			t.Fatalf("duration lost for %T", v)
+		}
+	}
+	if sessionDurationMS(nil) != 0 {
+		t.Fatal("missing timing")
+	}
+}
