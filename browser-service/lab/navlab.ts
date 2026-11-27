@@ -194,6 +194,11 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   '/navlab/two-blanks': () =>
     page('Two blanks', `<main>${[1, 2].map((n) => `<section><p>Exercise ${n}</p><pre class="ace_static_highlight"><div class="ace_line">if <input type="text" name="b${n}">:</div></pre>
 <button onclick="hit('run-${n}:'+this.parentElement.querySelector('input').value)">Run code</button></section>`).join('')}</main>`),
+  // Lesson key-points: hidden checkboxes ticked through their labels; the confirm button enables when all are ticked.
+  '/navlab/key-points': () =>
+    page('Key points', `<main><ul>${[1, 2].map((n) => `<li><label for="cb${n}"><span><input type="checkbox" id="cb${n}" name="summaryCheck${n}" style="position:absolute;width:0;height:0;opacity:0"><span>✓</span></span><span>Point ${n}</span></label></li>`).join('')}</ul>
+<button id="ok" disabled onclick="hit('understood')">Understood</button><p id="status"></p></main>
+<script>document.querySelectorAll('input[name^=summaryCheck]').forEach(i=>i.addEventListener('change',()=>{document.getElementById('ok').disabled=![...document.querySelectorAll('input[name^=summaryCheck]')].every(x=>x.checked)}))</script>`),
   '/navlab/editor-noselectall': () =>
     page('No select-all', `<main><h1>Exercise</h1><pre id="code" contenteditable="true" aria-label="Code editor" style="min-height:60px;border:1px solid #999">old_program()</pre></main>
 <script>document.getElementById('code').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a')e.preventDefault();});</script>`),

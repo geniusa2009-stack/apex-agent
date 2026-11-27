@@ -822,7 +822,21 @@ async function probeHit(page: Page, frame: Frame, token: string): Promise<boolea
   ]);
 }
 
-async function elementState(loc: Locator): Promise<{ checked: boolean | null; expanded: string | null; selected: string | null; open: boolean | null; value: string | null }> {
+type ElState = { checked: boolean | null; expanded: string | null; selected: string | null; open: boolean | null; value: string | null };
+const readState = (el: Element): ElState => {
+  const h = el as HTMLInputElement;
+  const ctl = (el.tagName === 'LABEL' ? (el as HTMLLabelElement).control : null) as HTMLInputElement | null;
+  const box = ctl ?? h;
+  const checked = 'checked' in box && (box.type === 'checkbox' || box.type === 'radio') ? box.checked : box.getAttribute('aria-checked') !== null ? box.getAttribute('aria-checked') === 'true' : null;
+  const det = el.closest('details');
+  return { checked, expanded: h.getAttribute('aria-expanded'), selected: h.getAttribute('aria-selected'), open: det ? det.open : null, value: 'value' in h ? String(h.value) : null };
+};
+/** The state of the very element an action targeted (a selector like :not(:checked) stops matching once it acts). */
+async function pinnedState(h: import('playwright').ElementHandle | null, loc: Locator): Promise<ElState> {
+  if (!h) return elementState(loc);
+  return h.evaluate(readState).catch(() => ({ checked: null, expanded: null, selected: null, open: null, value: null }));
+}
+async function elementState(loc: Locator): Promise<ElState> {
   return loc
     .evaluate((el) => {
       const h = el as HTMLInputElement;
@@ -972,6 +986,8 @@ async function interactCore(page: Page, t: TargetSpec, action: InteractAction, o
   if (!found) return res('not_found', 'target vanished after reaching it', 'none', []);
   if (found.disabled) return res('blocked', 'the element is disabled on the page', 'none', []);
   const loc = found.locator;
+  // pin the resolved element: its state after the action is read from it, not from a re-resolved selector
+  const pin = await loc.elementHandle({ timeout: 1500 }).catch(() => null);
   const refusal = gate(await resolveElement(loc).catch(() => undefined), action, opts, ctx);
   if (refusal) return res('blocked', refusal, 'none', []);
   const s0 = await elementState(loc);
@@ -1022,8 +1038,8 @@ async function interactCore(page: Page, t: TargetSpec, action: InteractAction, o
       // poll the state itself: a slow re-render must not read as a failed toggle
       const want = action === 'check';
       const t1 = now();
-      let st1 = await elementState(loc);
-      while (st1.checked !== want && ms(t1) < appearMs) { await sleep(100); st1 = await elementState(loc); }
+      let st1 = await pinnedState(pin, loc);
+      while (st1.checked !== want && ms(t1) < appearMs) { await sleep(100); st1 = await pinnedState(pin, loc); }
       reactionMs = Math.round(ms(t1));
       return { ok: st1.checked === want, effect: `checked=${st1.checked}`, fp: await fingerprint(page) };
     }
@@ -1032,7 +1048,7 @@ async function interactCore(page: Page, t: TargetSpec, action: InteractAction, o
     const fp = rx.fp;
     // After a navigation the clicked element is gone: the new page is the evidence, not the old element.
     if (fp.url !== fp0.url) return { ok: action === 'click' || action === 'tab' || action === 'expand', effect: `navigated to ${fp.url}`, fp };
-    const s1 = await elementState(loc);
+    const s1 = await pinnedState(pin, loc);
     switch (action) {
       case 'expand': return { ok: s1.expanded === 'true' || s1.open === true || fp.hash !== fp0.hash, effect: `expanded=${s1.expanded} open=${s1.open}`, fp };
       case 'tab': return { ok: s1.selected === 'true' || fp.hash !== fp0.hash, effect: `selected=${s1.selected}`, fp };

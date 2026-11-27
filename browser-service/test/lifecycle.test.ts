@@ -174,3 +174,19 @@ describe('exercise scoping with fill-in-the-blank blocks', () => {
     assert.deepEqual(clicks, ['run-2:x > 1'], 'the second exercise ran, with its own blank filled');
   });
 });
+
+describe('toggles verified on the element that was acted on', () => {
+  test('a :not(:checked) target is verified on the ticked box, not on the next match', async () => {
+    await open('/navlab/key-points');
+    const T = { css: 'main input[name^="summaryCheck"]:not(:checked)' };
+    for (let i = 0; i < 2; i++) {
+      const r = (await post('/v1/nav', { op: 'interact', action: 'check', target: T })).json;
+      assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    }
+    const done = (await post('/v1/nav', { op: 'interact', action: 'check', target: T, timeout_ms: 3000 })).json;
+    assert.notEqual(done.outcome, 'completed', 'nothing left to tick');
+    const ok = (await post('/v1/nav', { op: 'interact', action: 'click', target: { role: 'button', name: 'Understood' } })).json;
+    assert.equal(ok.outcome, 'completed', JSON.stringify(ok));
+    assert.deepEqual((await (await fetch(lab + '/navlab/api/state')).json()).clicks, ['understood']);
+  });
+});
