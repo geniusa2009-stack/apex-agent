@@ -101,3 +101,14 @@ func TestLastQuestionKeepsOnlyTheOpenQuestion(t *testing.T) {
 		t.Fatalf("a single question is kept whole: %q", got)
 	}
 }
+
+func TestReviewTheCodeIsAPlatformFailure(t *testing.T) {
+	v := classifyRun(qureo.RunEvidence{NewLines: []string{"Get an eco bag", "لنراجع الكود", "عرض التلميحات"}})
+	if v.Verdict != "failure" {
+		t.Fatalf("verdict = %+v", v)
+	}
+	ok := classifyRun(qureo.RunEvidence{NewLines: []string{"أعد المحاولة", "Get an eco bag", "تمت طباعة \"Get an eco bag\"."}})
+	if ok.Verdict == "failure" {
+		t.Fatalf("an accepted run (retry offered afterwards) is not a failure: %+v", ok)
+	}
+}

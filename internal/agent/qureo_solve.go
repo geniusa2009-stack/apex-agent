@@ -94,6 +94,9 @@ func candidateOut(c qureo.Candidate, ex qureo.PageExercise, source string) map[s
 	if c.Language == "" && c.Kind == "code" {
 		c.Language = ex.Language
 	}
+	if c.Kind == "code" {
+		c.Code = compactLike(c.Code, ex.StarterCode) // before hashing: every later step sees the same program
+	}
 	code := c.Code
 	if c.Kind == "choice" && strings.TrimSpace(code) == "" {
 		// the downstream steps (validate, select, run, verify) take the option text as their "code"
@@ -313,4 +316,20 @@ func agentNum(v map[string]any, k string, def float64) float64 {
 		return f
 	}
 	return def
+}
+
+// compactLike drops blank lines from a solution when the exercise's own program has none: the platform compares the
+// program's layout as well as its output (live: an extra blank line got "let's review the code"). Programs with
+// triple-quoted strings are left untouched.
+func compactLike(code, starter string) string {
+	if strings.Contains(starter, "\n\n") || strings.Contains(code, `"""`) || strings.Contains(code, "'''") {
+		return code
+	}
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
 }

@@ -845,7 +845,7 @@ func registerQureoMode(r *Registry, d Deps) {
 						}
 					}
 				}
-				v := qureo.Classify(ev)
+				v := classifyRun(ev)
 				return map[string]any{"clicked": clicks, "control": ctl, "click": map[string]any{"verification": clicked["verification"], "locator": clicked["locator"]},
 					"code_hash": hash, "evidence": asMap(ev), "preliminary_verdict": v.Verdict, "timed_out": ev.Empty(),
 					"result_stable": !ev.Empty(), "saw_loading": sawLoading, "polls": polls, "wait_ms": time.Since(waitStart).Milliseconds(),
@@ -885,7 +885,7 @@ func registerQureoMode(r *Registry, d Deps) {
 					lastKey, stable = k, 0
 				}
 			}
-			v := qureo.Classify(ev)
+			v := classifyRun(ev)
 			return map[string]any{"clicked": false, "selected": true, "control": ctl, "code_hash": hash, "evidence": asMap(ev),
 				"preliminary_verdict": v.Verdict, "timed_out": ev.Empty(), "result_stable": !ev.Empty(), "polls": polls,
 				"wait_ms": time.Since(waitStart).Milliseconds(), "url_before": fill["url_before"]}, nil
@@ -913,7 +913,7 @@ func registerQureoMode(r *Registry, d Deps) {
 			if b, err := json.Marshal(evm); err == nil {
 				_ = json.Unmarshal(b, &ev)
 			}
-			v := qureo.Classify(ev)
+			v := classifyRun(ev)
 			checks := map[string]any{"editor_verified": fill["verified"] == true, "run_hash_matches": run["code_hash"] == hash, "entered": fill["verified"] == true,
 				"entry_adapted_single_line": fill["adapted_single_line"] == true}
 			if kind == "choice" {
@@ -1416,4 +1416,26 @@ func lastQuestion(statement string) string {
 		return q
 	}
 	return statement
+}
+
+// reviewRe is a platform asking the learner to look at the code again after a run: the program was not accepted,
+// even when its printed output looks right (live: QUREO checks the program's layout too).
+var reviewRe = regexp.MustCompile(`(?i)لنراجع الكود|راجع الكود|let'?s review (the|your) code|review your code|コードを見直`)
+
+// classifyRun is qureo.Classify plus the platform's "review the code" response, which is a failure.
+func classifyRun(ev qureo.RunEvidence) qureo.Verdict {
+	v := qureo.Classify(ev)
+	if v.Verdict == "failure" {
+		return v
+	}
+	for _, l := range append(append([]string{}, ev.NewErrors...), ev.NewLines...) {
+		if reviewRe.MatchString(l) {
+			v.Verdict, v.Matched = "failure", []string{strings.TrimSpace(l)}
+			if v.Feedback == "" {
+				v.Feedback = strings.TrimSpace(l)
+			}
+			return v
+		}
+	}
+	return v
 }
