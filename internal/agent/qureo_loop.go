@@ -778,6 +778,13 @@ func (a *Agent) qureoOpenFirstUsableLesson(ctx context.Context, s *qureo.Session
 		return false
 	}
 	items, _ := found["items"].([]any)
+	if href := currentChapterLesson(before, items); href != "" {
+		a.qureoSetStep(s, "Opening the current chapter's own lesson link")
+		if _, err := a.qureoCall(ctx, s, "browser.navigate", map[string]any{"url": href}); err != nil {
+			return false
+		}
+		return a.qureoWaitForNavigation(ctx, s, before)
+	}
 	var cards []string
 	for _, raw := range items {
 		it, _ := raw.(map[string]any)
@@ -785,7 +792,7 @@ func (a *Agent) qureoOpenFirstUsableLesson(ctx context.Context, s *qureo.Session
 			continue
 		}
 		name := strings.TrimSpace(fmt.Sprint(it["text"]))
-		if name == "" || name == "null" || qureo.IsAssessmentLabel(name) || !lessonCardRe.MatchString(name) {
+		if name == "" || name == "null" || completedCard.MatchString(name) || qureo.IsAssessmentLabel(name) || !lessonCardRe.MatchString(name) {
 			continue
 		}
 		cards = append(cards, name)
@@ -1331,4 +1338,22 @@ func (a *Agent) qureoVisibleResults(ctx context.Context, s *qureo.Session) bool 
 	a.qureoSetStep(s, "Following the visible final-results dialog; no code resubmission")
 	_, err = a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "interact", "action": "click", "target": map[string]any{"role": "button", "name": "عرض النتائج", "exact": true}, "policy": "operator"})
 	return err == nil && a.qureoWaitForNavigation(ctx, s, fmt.Sprint(pg["url"]))
+}
+
+var completedCard = regexp.MustCompile(`(?i)\b(?:CLEAR|PERFECT)\s*$`)
+
+func currentChapterLesson(before string, items []any) string {
+	// Only the chapter's own rendered lecture links, never guessed lesson URLs.
+	if !regexp.MustCompile(`/chapter/[0-9]+/?$`).MatchString(before) {
+		return ""
+	}
+	prefix := strings.TrimSuffix(before, "/") + "/lecture/"
+	for _, raw := range items {
+		item := asAnyMap(raw)
+		href := fmt.Sprint(item["href"])
+		if item["kind"] == "link" && strings.HasPrefix(href, prefix) && !completedCard.MatchString(fmt.Sprint(item["text"])) {
+			return href
+		}
+	}
+	return ""
 }

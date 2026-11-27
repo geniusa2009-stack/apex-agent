@@ -185,3 +185,17 @@ func TestQureoAdvanceRechecksGateAfterLazyContentSearch(t *testing.T) {
 		t.Fatalf("did not recheck gate: %v", f.calls)
 	}
 }
+
+func TestCurrentChapterLessonAvoidsCompletedSidebarAndOtherChapters(t *testing.T) {
+	before := "https://lab.test/chapter/12"
+	items := []any{map[string]any{"kind": "button", "text": "1 Intro PERFECT"}, map[string]any{"kind": "link", "text": "Old lesson", "href": "https://lab.test/chapter/1/lecture/10"}, map[string]any{"kind": "link", "text": "New lesson", "href": before + "/lecture/120"}}
+	if got := currentChapterLesson(before, items); got != before+"/lecture/120" {
+		t.Fatal(got)
+	}
+	if got := currentChapterLesson(before+"/test/result", items); got != "" {
+		t.Fatal("result page treated as chapter")
+	}
+	if !completedCard.MatchString("1 Intro PERFECT") || !completedCard.MatchString("2 Variables CLEAR") {
+		t.Fatal("completion markers ignored")
+	}
+}
