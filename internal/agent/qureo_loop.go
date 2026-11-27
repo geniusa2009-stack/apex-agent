@@ -593,10 +593,12 @@ func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool 
 		// A test mixes questions: some are choices, some ask for code in the platform's editor.
 		if len(opts) == 0 {
 			if state["has_editor"] == true {
-				if a.qureoAnswerCodeQuestion(ctx, s, fmt.Sprintf("assessment question %d", step+1)) {
-					answered++
-					submitted++
+				if !a.qureoAnswerCodeQuestion(ctx, s, fmt.Sprintf("assessment question %d", step+1)) {
+					a.StopQureoSession("code question did not verify; current page preserved for recovery, no advance or repeated submission")
+					return true
 				}
+				answered++
+				submitted++
 				if _, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "advance", "settle_ms": 700.0}); err != nil {
 					break
 				}
@@ -690,7 +692,10 @@ func (a *Agent) qureoAnswerCodeQuestion(ctx context.Context, s *qureo.Session, l
 		a.log.Info("qureo assessment: a code question did not read as an exercise", "reason", fmt.Sprint(ex["reason"]))
 		return false
 	}
-	cand, err := a.qureoCall(ctx, s, "qureo.solve", map[string]any{"exercise": ex})
+	if state, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"}); err == nil && qureo.NumberedQuestionQuestion(fmt.Sprint(state["question"])) {
+		ex["statement"] = state["question"]
+	}
+	cand, err := a.qureoCall(ctx, s, "qureo.solve", map[string]any{"exercise": ex, "request": "QUREO"})
 	if err != nil || cand == nil {
 		a.log.Info("qureo assessment: the solver produced nothing for a code question", "err", fmt.Sprint(err))
 		return false
@@ -704,12 +709,12 @@ func (a *Agent) qureoAnswerCodeQuestion(ctx context.Context, s *qureo.Session, l
 		a.log.Info("qureo assessment: the candidate did not validate", "code", code, "err", err.Error())
 		return false
 	}
-	fill, err := a.qureoCall(ctx, s, "qureo.fill_editor", map[string]any{"code": code, "exercise": ex})
+	fill, err := a.qureoCall(ctx, s, "qureo.fill_editor", map[string]any{"code": code, "kind": "code", "editor": ex["editor"], "language": "python"})
 	if err != nil || fill["verified"] != true {
 		a.log.Info("qureo assessment: the code was not entered", "code", code, "verified", fmt.Sprint(fill["verified"]), "err", fmt.Sprint(err))
 		return false
 	}
-	run, err := a.qureoCall(ctx, s, "qureo.run", map[string]any{"exercise": ex, "code": code})
+	run, err := a.qureoCall(ctx, s, "qureo.run", map[string]any{"control": ex["run_control"], "editor_check": fill, "code": code, "kind": "code"})
 	if err != nil {
 		a.log.Info("qureo assessment: the run control failed", "err", err.Error())
 		return false
