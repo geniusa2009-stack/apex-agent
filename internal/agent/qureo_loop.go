@@ -186,6 +186,14 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		l.mu.Unlock()
 		a.publish("qureo.session", "", data)
 
+		// Result pages are terminal for this attempt. Never interpret a retake as Start.
+		if strings.Contains(url, "/test/result") || strings.Contains(url, "/review/result") {
+			if a.qureoAdvance(ctx, s) {
+				continue
+			}
+			a.qureoFinish(s, qureo.SessionCompleted, "platform result reached; no permitted forward control; never resetting or retaking")
+			return
+		}
 		// A test page looks like an exercise page — it even has an editor — but its questions are answered as an
 		// assessment, never as ordinary exercises, or the two would fight over the same screen. A numbered question on
 		// the page settles it without racing the render.
@@ -517,6 +525,9 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 // control, reads each question, answers from the visible material and the solver, submits through the platform, and
 // records the platform's own result. The outcome is recorded as an AI-completed assessment, never as human mastery.
 func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool {
+	if s.Limits.TestAccount && a.qureoVisibleResults(ctx, s) {
+		return true
+	}
 	// Already inside a test? Continue it. Otherwise open the one the page offers, through its own link. A single-page
 	// app can render its question a moment after the navigation, so the screen is read more than once before it is
 	// called empty.
@@ -581,6 +592,7 @@ func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool 
 		}
 	}
 	answered, submitted := 0, 0
+	seenQuestions := map[string]bool{}
 	for step := 0; step < 60; step++ {
 		if ctx.Err() != nil {
 			return false
@@ -588,6 +600,17 @@ func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool 
 		state, err := a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"})
 		if err != nil {
 			break
+		}
+		identity := regexp.MustCompile(`(?i)(?:سؤال|question)\s*[0-9٠-٩]+`).FindString(fmt.Sprint(state["question"]))
+		if identity != "" {
+			if seenQuestions[identity] {
+				if s.Limits.TestAccount && a.qureoVisibleResults(ctx, s) {
+					return true
+				}
+				a.StopQureoSession("same question after advance: preserve content and diagnose transition; no duplicate execution")
+				return true
+			}
+			seenQuestions[identity] = true
 		}
 		opts, _ := state["options"].([]any)
 		// A test mixes questions: some are choices, some ask for code in the platform's editor.
@@ -1283,4 +1306,29 @@ func testAccountToolApproval(s *qureo.Session, name string) bool {
 
 func assessmentStateInside(state map[string]any) bool {
 	return len(asAnySlice(state["options"])) > 0 || asAnyMap(state["buttons"])["start"] == true || (state["has_editor"] == true && qureo.NumberedQuestionQuestion(fmt.Sprint(state["question"])))
+}
+
+// A final-results dialog is a separate UI stage, not another code question.
+func (a *Agent) qureoVisibleResults(ctx context.Context, s *qureo.Session) bool {
+	read, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full"})
+	if err != nil {
+		return false
+	}
+	pg := asAnyMap(read["page"])
+	if !qureo.PageIsAssessment(fmt.Sprint(pg["text"])) {
+		return false
+	}
+	n := 0
+	for _, raw := range asAnySlice(pg["controls"]) {
+		c := asAnyMap(raw)
+		if c["role"] == "button" && c["name"] == "عرض النتائج" && c["disabled"] != true {
+			n++
+		}
+	}
+	if n != 1 {
+		return false
+	}
+	a.qureoSetStep(s, "Following the visible final-results dialog; no code resubmission")
+	_, err = a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "interact", "action": "click", "target": map[string]any{"role": "button", "name": "عرض النتائج", "exact": true}, "policy": "operator"})
+	return err == nil && a.qureoWaitForNavigation(ctx, s, fmt.Sprint(pg["url"]))
 }
