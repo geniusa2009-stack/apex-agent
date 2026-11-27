@@ -130,7 +130,7 @@ func (a *Agent) qureoSetStep(s *qureo.Session, step string) {
 
 // call runs one QUREO tool inside the session and returns its output.
 func (a *Agent) qureoCall(ctx context.Context, s *qureo.Session, name string, args map[string]any) (map[string]any, error) {
-	out, err := a.tools.Execute(ctx, name, &tools.Call{TaskID: "qureo-session:" + s.ID, Args: args})
+	out, err := a.tools.Execute(ctx, name, &tools.Call{TaskID: "qureo-session:" + s.ID, Args: args, Approved: testAccountToolApproval(s, name)})
 	if err != nil {
 		return out, err
 	}
@@ -542,12 +542,22 @@ func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool 
 				label, url = name, u
 				break
 			}
+			if s.Limits.TestAccount && fmt.Sprint(it["kind"]) == "button" {
+				label = name
+				url = ""
+				break
+			}
 		}
 		if label == "" {
 			return false
 		}
 		a.qureoSetStep(s, "Opening the authorised assessment: "+label)
-		if _, err := a.qureoCall(ctx, s, "browser.navigate", map[string]any{"url": url}); err != nil {
+		if url == "" && s.Limits.TestAccount {
+			_, err = a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "interact", "action": "click", "target": map[string]any{"role": "button", "name": label, "exact": true}, "policy": "operator"})
+		} else {
+			_, err = a.qureoCall(ctx, s, "browser.navigate", map[string]any{"url": url})
+		}
+		if err != nil {
 			return false
 		}
 		if state, err = a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"}); err != nil {
@@ -1253,4 +1263,8 @@ func sessionDurationMS(v any) float64 {
 	default:
 		return 0
 	}
+}
+
+func testAccountToolApproval(s *qureo.Session, name string) bool {
+	return s.Limits.TestAccount && (name == "qureo.run" || name == "browser.quiz")
 }

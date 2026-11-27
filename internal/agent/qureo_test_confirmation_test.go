@@ -22,3 +22,19 @@ func TestConfirmationRequiresExplicitTestAccountAndNarrowPageContext(t *testing.
 		}
 	}
 }
+
+func TestTestAccountToolApprovalIsExplicitAndLimited(t *testing.T) {
+	s := qureo.NewSession(qureo.DefaultLimits())
+	if testAccountToolApproval(s, "qureo.run") || testAccountToolApproval(s, "browser.quiz") {
+		t.Fatal("ordinary session bypassed approval")
+	}
+	s.Limits.TestAccount = true
+	if !testAccountToolApproval(s, "qureo.run") || !testAccountToolApproval(s, "browser.quiz") {
+		t.Fatal("authorized test simulation unavailable")
+	}
+	for _, name := range []string{"file.delete", "browser.act", "workspace.apply"} {
+		if testAccountToolApproval(s, name) {
+			t.Fatal("unrelated action authorized", name)
+		}
+	}
+}
