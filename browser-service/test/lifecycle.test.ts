@@ -159,3 +159,18 @@ describe('scroll-only reactions', () => {
     assert.match(r.reason, /scrolled/);
   });
 });
+
+describe('exercise scoping with fill-in-the-blank blocks', () => {
+  test('a blank is filled through its section marker and Run is scoped to its own exercise', async () => {
+    await open('/navlab/two-blanks');
+    const sec = (await post('/v1/section', { editor_index: 1 })).json;
+    assert.equal(sec.editor.type, 'blanks');
+    assert.equal(sec.blanks[0].selector, '[data-apex-blank="1-0"]');
+    const f = (await post('/v1/nav', { op: 'interact', action: 'fill', value: 'x > 1', target: { css: sec.blanks[0].selector } })).json;
+    assert.equal(f.outcome, 'completed', JSON.stringify(f));
+    const r = await post('/v1/act', { action: 'click', target: { role: 'button', name: 'Run code' }, scope_editor: 1 });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const clicks = (await (await fetch(lab + '/navlab/api/state')).json()).clicks;
+    assert.deepEqual(clicks, ['run-2:x > 1'], 'the second exercise ran, with its own blank filled');
+  });
+});

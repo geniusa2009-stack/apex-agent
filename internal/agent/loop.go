@@ -236,6 +236,13 @@ func (a *Agent) runTask(id string) {
 				cp.Outputs[step.Ref] = act.Output
 			}
 			rest := append([]planner.PlanStep{}, cp.Plan.Steps[i+1:]...)
+			restStates := append([]StepState{}, cp.States[i+1:]...)
+			if ref.Decision == DecideRepair {
+				// A repair that replays the attempt supersedes the failed attempt's own pending steps: running them
+				// afterwards would act a second time (pressing Run again on an exercise the repair already solved).
+				drop := supersededPending(ref.NewSteps, rest, restStates)
+				rest, restStates = rest[drop:], restStates[drop:]
+			}
 			cp.Plan.Steps = append(append(cp.Plan.Steps[:i+1], ref.NewSteps...), rest...)
 			// States for inserted steps are appended at the right indexes.
 			newStates := make([]StepState, 0, len(cp.Plan.Steps))
@@ -244,7 +251,7 @@ func (a *Agent) runTask(id string) {
 				seq := len(cp.States) + j // unique sequence numbers for new rows
 				newStates = append(newStates, StepState{StepID: fmt.Sprintf("%s-%03d", t.ID, seq), Key: stepKey(t.ID, seq, ref.NewSteps[j].Tool), Status: memory.StepPending})
 			}
-			newStates = append(newStates, cp.States[i+1:]...)
+			newStates = append(newStates, restStates...)
 			cp.States = newStates
 			cp.Cursor++
 			// Persist reordered rows (seq = plan index).
@@ -995,4 +1002,23 @@ func (a *Agent) recordRepairs(ctx context.Context, t *memory.Task, cp *Checkpoin
 func hashCode(code string) string {
 	h := sha256.Sum256([]byte(code))
 	return hex.EncodeToString(h[:8])
+}
+
+// attemptTools are the steps of one QUREO attempt that a repair replays as a whole.
+var attemptTools = map[string]bool{"qureo.validate": true, "qureo.fill_editor": true, "qureo.run": true, "qureo.verify": true}
+
+// supersededPending counts the leading pending steps of rest that belong to the failed attempt and are replayed by
+// the repair's own steps.
+func supersededPending(newSteps, rest []planner.PlanStep, restStates []StepState) int {
+	replayed := map[string]bool{}
+	for _, s := range newSteps {
+		if attemptTools[s.Tool] {
+			replayed[s.Tool] = true
+		}
+	}
+	n := 0
+	for n < len(rest) && n < len(restStates) && replayed[rest[n].Tool] && restStates[n].Status == memory.StepPending {
+		n++
+	}
+	return n
 }

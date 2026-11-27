@@ -1,0 +1,93 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/apex-agent/apex/internal/qureo"
+)
+
+func TestBlankValuesFromSolutionAlignsTheSolvedProgram(t *testing.T) {
+	tmpl := "people = 3\npoints = 3500\nif ⟦____⟧:\n    print(\"Save 20%\")"
+	code := "people = 3\npoints = 3500\nif people >= 2 and points >= 3000:\n    print(\"Save 20%\")\n"
+	got := blankValuesFromSolution(tmpl, code)
+	if len(got) != 1 || got[0] != "people >= 2 and points >= 3000" {
+		t.Fatalf("got %q", got)
+	}
+	two := blankValuesFromSolution("x = ⟦____⟧\nprint(⟦____⟧)", "x = 5\nprint(x * 2)")
+	if len(two) != 2 || two[0] != "5" || two[1] != "x * 2" {
+		t.Fatalf("got %q", two)
+	}
+	// a program that changes code outside the blanks does not fit: nothing is entered
+	if v := blankValuesFromSolution(tmpl, "people = 9\npoints = 3500\nif people >= 2:\n    print(\"Save 20%\")"); v != nil {
+		t.Fatalf("expected no fit, got %q", v)
+	}
+	if v := blankValuesFromSolution("no blanks here", "no blanks here"); v != nil {
+		t.Fatalf("expected nil without blanks, got %q", v)
+	}
+}
+
+func TestChooseEditorPrefersTheEditableExerciseOverALockedExample(t *testing.T) {
+	page := map[string]any{"editors": []any{
+		map[string]any{"type": "ace", "index": 0.0, "locked": true, "name": "1 2 3 people = 3"},
+		map[string]any{"type": "blanks", "index": 0.0, "locked": false, "name": "people = 3 if :"},
+	}}
+	ed, pos := chooseEditorAt(page)
+	if pos != 1 || ed["type"] != "blanks" {
+		t.Fatalf("chose %v at %d", ed, pos)
+	}
+	// with only locked editors the first is still reported (and filling it is refused by the editor itself)
+	page["editors"] = []any{map[string]any{"type": "ace", "locked": true}}
+	if _, pos := chooseEditorAt(page); pos != 0 {
+		t.Fatalf("pos %d", pos)
+	}
+}
+
+// A lesson page shows its example program in a locked editor above a fill-in-the-blank exercise: the exercise is read
+// as its own section (template, blank, example result), and the solved program fills exactly that blank.
+func TestQureoBlankExerciseBelowALockedExample(t *testing.T) {
+	page := map[string]any{"url": "https://me-tp.qureo.education/chapter/511009/lecture/511009010", "title": "QUREO",
+		"text":     "جرّب كتابة الكود!\nأنشئ برنامجا يطبع \"Save 20%\" إذا كان people >= 2 و points >= 3000",
+		"controls": []any{map[string]any{"role": "button", "name": "تشغيل الكود"}},
+		"editors": []any{map[string]any{"type": "ace", "index": 0.0, "locked": true, "name": "1 2 3 4 people = 3"},
+			map[string]any{"type": "blanks", "index": 0.0, "locked": false, "name": "people = 3 if :"}}}
+	tmpl := "people = 3\npoints = 3500\nif ⟦____⟧:\n    print(\"Save 20%\")"
+	section := func(value string) map[string]any {
+		return map[string]any{"found": true, "url": page["url"], "title": "QUREO",
+			"text":         "جرّب كتابة الكود!\nأنشئ برنامجا يطبع \"Save 20%\" إذا كان people >= 2 و points >= 3000\nمثال: النتيجة\nSave 20%\nتشغيل الكود",
+			"controls":     []any{map[string]any{"role": "button", "name": "تشغيل الكود"}},
+			"blanks":       []any{map[string]any{"index": 0.0, "value": value, "selector": `[data-apex-blank="1-0"]`}},
+			"editor":       map[string]any{"index": 1.0, "type": "blanks", "text": tmpl, "locked": false},
+			"example_text": "مثال: النتيجة\n\nSave 20%"}
+	}
+	fb := newFakeBrowser(t, page)
+	fb.sections = []map[string]any{section(""), section(""), section("people >= 2 and points >= 3000")}
+	r := qureoRegistry(t, fb, nil)
+	read, err := r.Execute(context.Background(), "qureo.read_exercise", &Call{Args: map[string]any{}})
+	if err != nil {
+		t.Fatalf("read_exercise: %v", err)
+	}
+	if read["blanks"] != 1 || read["editor_locked"] != false {
+		t.Fatalf("the editable blank exercise was not chosen: %+v", read)
+	}
+	ex, _ := read["exercise"].(map[string]any)
+	if fmt.Sprint(ex["examples"]) == "[]" || ex["examples"] == nil {
+		t.Fatalf("the example panel's expected result was not read: %+v", ex["examples"])
+	}
+	code := "people = 3\npoints = 3500\nif people >= 2 and points >= 3000:\n    print(\"Save 20%\")"
+	out, err := r.Execute(context.Background(), "qureo.fill_editor", &Call{Args: map[string]any{"code": code, "editor": ex["editor"]}})
+	if err != nil {
+		t.Fatalf("fill_editor: %v", err)
+	}
+	if out["verified"] != true || out["code_hash"] != qureo.CodeHash(code) {
+		t.Fatalf("blank not filled and verified: %+v", out)
+	}
+	nav := fb.lastRequest("/v1/nav")
+	if tgt, _ := nav["target"].(map[string]any); tgt["css"] != `[data-apex-blank="1-0"]` || nav["value"] != "people >= 2 and points >= 3000" {
+		t.Fatalf("the exact blank input was not targeted: %+v", nav)
+	}
+	if fb.count("/v1/act") != 0 {
+		t.Fatal("no page-wide action may be used to fill a blank")
+	}
+}

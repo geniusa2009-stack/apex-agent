@@ -55,28 +55,41 @@ var codeEditorName = regexp.MustCompile(`(?i)code|editor|source|program|コー�
 
 // chooseEditor prefers a rich code editor, then a field named like a code editor, then the first one.
 func chooseEditor(page map[string]any) map[string]any {
+	m, _ := chooseEditorAt(page)
+	return m
+}
+
+// chooseEditorAt is chooseEditor plus the editor's position in the page's editor list (the index a section read
+// takes). An editable editor always wins over a read-only one: a lesson shows its example program in a locked editor
+// right above the exercise, and the exercise is the editable one (often a fill-in-the-blank block).
+func chooseEditorAt(page map[string]any) (map[string]any, int) {
 	eds, _ := page["editors"].([]any)
-	var first, named map[string]any
-	for _, e := range eds {
-		m, _ := e.(map[string]any)
-		if m == nil {
-			continue
+	for _, editableOnly := range []bool{true, false} {
+		first, named := -1, -1
+		for i, e := range eds {
+			m, _ := e.(map[string]any)
+			if m == nil || (editableOnly && m["locked"] == true) {
+				continue
+			}
+			if first < 0 {
+				first = i
+			}
+			switch m["type"] {
+			case "monaco", "codemirror6", "codemirror5":
+				return m, i
+			}
+			if named < 0 && codeEditorName.MatchString(fmt.Sprint(m["name"])) {
+				named = i
+			}
 		}
-		if first == nil {
-			first = m
+		if named >= 0 {
+			return eds[named].(map[string]any), named
 		}
-		switch m["type"] {
-		case "monaco", "codemirror6", "codemirror5":
-			return m
-		}
-		if named == nil && codeEditorName.MatchString(fmt.Sprint(m["name"])) {
-			named = m
+		if first >= 0 {
+			return eds[first].(map[string]any), first
 		}
 	}
-	if named != nil {
-		return named
-	}
-	return first
+	return nil, -1
 }
 
 func editorTarget(ed map[string]any) map[string]any {
@@ -207,20 +220,38 @@ func registerQureoMode(r *Registry, d Deps) {
 				} else {
 					page, err = observePage(ctx, d.Browser, session)
 					if err == nil {
-						ed = chooseEditor(page)
+						var pos int
+						ed, pos = chooseEditorAt(page)
+						// A fill-in-the-blank block, or an exercise below a shown example, is read as its own section:
+						// its blanks, its template and its own run control.
+						if ed != nil && pos >= 0 && (ed["type"] == "blanks" || pos > 0) {
+							if p2, e2, err2 := readSection(ctx, d.Browser, session, pos); err2 == nil {
+								page, ed, scope = p2, e2, pos
+							}
+						}
 					}
 				}
 				if err != nil {
 					return nil, err
 				}
 				starter, readMethod = "", ""
-				if ed != nil {
+				if ed != nil && ed["type"] == "blanks" {
+					// the template, with each blank shown as ⟦____⟧
+					starter, readMethod = fmt.Sprint(page["program"]), "static-code-with-inputs"
+				} else if ed != nil {
 					if rd, err := d.Browser.Do(ctx, "/v1/editor", map[string]any{"op": "read", "editor": editorTarget(ed), "session": session}); err == nil {
 						starter, _ = rd["text"].(string)
 						readMethod, _ = rd["method"].(string)
 					}
 				}
 				ex = qureo.ParseExercise(page, ed, starter, strArg(c.Args, "hint_language"))
+				// The exercise's own example panel ("example: result"), when the section shows it, states the expected
+				// output: verification can then compare the platform's printed result with it.
+				if len(ex.Examples) == 0 {
+					if t := strings.TrimSpace(fmt.Sprint(page["example_text"])); t != "" && t != "<nil>" {
+						ex.Examples = qureo.ExamplesFromText(t)
+					}
+				}
 				// An exercise without its execution control is only half-rendered: the control mounts with the widget.
 				complete := ex.IsExercise && (ex.RunControl != nil || len(ex.Choices) > 0) && qureo.StatementReady(ex)
 				if complete || time.Now().After(deadline) {
@@ -562,21 +593,21 @@ func registerQureoMode(r *Registry, d Deps) {
 					"selection_hash": selectionHash(code), "evidence": asMap(ev), "url_before": bs.URL, "url_after": as.URL,
 					"visible_success": as.Success, "visible_errors": as.Errors}, nil
 			}
+			// A fill-in-the-blank exercise takes only the values of its blanks, aligned from the solved program.
+			if ed := mapArg(c.Args, "editor"); ed != nil && fmt.Sprint(ed["type"]) == "blanks" {
+				idx, _ := ed["index"].(float64)
+				return fillBlanksFromCode(ctx, d.Browser, session, int(idx), code)
+			}
 			// Entering the solution into the exercise's own editor is the authorized replacement of its content.
 			body := map[string]any{"op": "set", "code": code, "session": session, "replace": true}
 			if ed := editorTarget(mapArg(c.Args, "editor")); ed != nil {
 				body["editor"] = ed
 			}
 			out, err := d.Browser.Do(ctx, "/v1/editor", body)
-			// An editor the platform locked after a previous attempt refuses input. The page's own reset control is
-			// the normal way back in, so press it once and retry rather than reporting a bare timeout.
-			if lockedFill(out, err) {
-				if reset, control := pressExerciseReset(ctx, d.Browser, session, editorIndex(out)); reset {
-					out, err = d.Browser.Do(ctx, "/v1/editor", body)
-					if err == nil {
-						out["reset_clicked"] = control
-					}
-				}
+			// An editor that refuses input is reported, never "fixed" by pressing a reset/retry control: that control
+			// can restart a completed exercise and erase the learner's progress.
+			if lockedFill(out, err) && err == nil {
+				out["locked_reason"] = "the editor is read-only (a shown example, or an exercise the platform locked); no reset or retry control is pressed"
 			}
 			if err != nil {
 				return nil, err
@@ -1033,7 +1064,7 @@ func readSection(ctx context.Context, br *browser.Client, session string, index 
 	edState, _ := sec["editor"].(map[string]any)
 	ed := map[string]any{"type": fmt.Sprint(edState["type"]), "index": float64(index), "name": "", "locked": edState["locked"] == true}
 	page := map[string]any{"url": sec["url"], "title": sec["title"], "text": sec["text"], "controls": sec["controls"],
-		"editors": []any{ed}, "sectioned": true, "blanks": sec["blanks"], "example_text": sec["example_text"]}
+		"editors": []any{ed}, "sectioned": true, "blanks": sec["blanks"], "example_text": sec["example_text"], "program": edState["text"]}
 	return page, ed, nil
 }
 
@@ -1267,4 +1298,98 @@ func runControlUnreachable(err error) bool {
 	}
 	m := strings.ToLower(err.Error())
 	return strings.Contains(m, "intercept") || strings.Contains(m, "not visible") || strings.Contains(m, "outside of the viewport") || strings.Contains(m, "timeout")
+}
+
+var blankMark = regexp.MustCompile(`⟦[^⟧]*⟧`)
+
+// blankValuesFromSolution aligns a solved program with a fill-in-the-blank template (blanks shown as ⟦…⟧) and
+// returns each blank's value. It returns nil when the program does not fit the template exactly (outside the
+// blanks, only whitespace may differ), so nothing is entered that the solution does not determine.
+func blankValuesFromSolution(template, code string) []string {
+	parts := blankMark.Split(template, -1)
+	if len(parts) < 2 {
+		return nil
+	}
+	ws := regexp.MustCompile(`\s+`)
+	var b strings.Builder
+	b.WriteString(`(?s)^\s*`)
+	for i, p := range parts {
+		for j, w := range ws.Split(strings.TrimSpace(p), -1) {
+			if j > 0 {
+				b.WriteString(`\s*`)
+			}
+			b.WriteString(regexp.QuoteMeta(w))
+		}
+		if i < len(parts)-1 {
+			b.WriteString(`\s*(.+?)\s*`)
+		}
+	}
+	b.WriteString(`\s*$`)
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return nil
+	}
+	m := re.FindStringSubmatch(code)
+	if m == nil {
+		return nil
+	}
+	vals := make([]string, 0, len(m)-1)
+	for _, v := range m[1:] {
+		v = strings.TrimSpace(v)
+		if v == "" || strings.Contains(v, "\n") {
+			return nil
+		}
+		vals = append(vals, v)
+	}
+	return vals
+}
+
+// fillBlanksFromCode enters a solved program into a fill-in-the-blank exercise: each blank gets the value the
+// program has in its place, typed through the page's own input and verified by reading it back.
+func fillBlanksFromCode(ctx context.Context, br *browser.Client, session string, idx int, code string) (map[string]any, error) {
+	page, ed, err := readSection(ctx, br, session, idx)
+	if err != nil {
+		return nil, err
+	}
+	blanks := asSlice(page["blanks"])
+	tmpl := fmt.Sprint(page["program"])
+	vals := blankValuesFromSolution(tmpl, code)
+	if len(blanks) == 0 || len(vals) != len(blanks) {
+		return map[string]any{"kind": "blanks", "verified": false, "entered": false, "editor": ed, "blanks": len(blanks), "template": tmpl,
+			"reason": "the solved program does not fit this exercise's template, so no blank was filled"}, nil
+	}
+	for i, v := range vals {
+		bm, _ := blanks[i].(map[string]any)
+		sel, _ := bm["selector"].(string)
+		if sel == "" {
+			return map[string]any{"kind": "blanks", "verified": false, "entered": false, "editor": ed, "reason": "the blank input could not be addressed exactly, so nothing was typed"}, nil
+		}
+		// the navigation engine fills the exact input and verifies its value by reading it back
+		r, err := br.Do(ctx, "/v1/nav", map[string]any{"op": "interact", "action": "fill", "target": map[string]any{"css": sel}, "value": v, "session": session})
+		if err != nil {
+			return nil, fmt.Errorf("filling blank %d: %w", i+1, err)
+		}
+		if o := fmt.Sprint(r["outcome"]); o != "completed" && o != "no_action_needed" {
+			return map[string]any{"kind": "blanks", "verified": false, "entered": false, "editor": ed, "values": vals,
+				"reason": fmt.Sprintf("blank %d did not take the value: %s %v", i+1, o, r["reason"])}, nil
+		}
+	}
+	after, _, err := readSection(ctx, br, session, idx)
+	if err != nil {
+		return nil, err
+	}
+	ok := 0
+	for i, raw := range asSlice(after["blanks"]) {
+		bm, _ := raw.(map[string]any)
+		if i < len(vals) && strings.TrimSpace(fmt.Sprint(bm["value"])) == vals[i] {
+			ok++
+		}
+	}
+	out := map[string]any{"kind": "blanks", "verified": ok == len(vals), "entered": ok == len(vals), "editor": ed, "blanks": len(vals),
+		"values": vals, "program": fmt.Sprint(after["program"]), "strategy": "blank-values-from-solution"}
+	if ok == len(vals) {
+		// the values were aligned from this program against the template, so template + values is this program
+		out["code_hash"] = qureo.CodeHash(code)
+	}
+	return out, nil
 }

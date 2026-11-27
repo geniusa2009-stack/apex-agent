@@ -190,6 +190,10 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   // A control whose only effect is scrolling: text, url and element count stay the same.
   '/navlab/back-to-top': () =>
     page('Back to top', `<main><h1>Long lesson</h1><div style="height:3000px">content</div><button type="button" onclick="window.scrollTo(0,0)"><img alt="Top" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"></button></main>`),
+  // Two fill-in-the-blank exercises, each with its own identically named Run button.
+  '/navlab/two-blanks': () =>
+    page('Two blanks', `<main>${[1, 2].map((n) => `<section><p>Exercise ${n}</p><pre class="ace_static_highlight"><div class="ace_line">if <input type="text" name="b${n}">:</div></pre>
+<button onclick="hit('run-${n}:'+this.parentElement.querySelector('input').value)">Run code</button></section>`).join('')}</main>`),
   '/navlab/editor-noselectall': () =>
     page('No select-all', `<main><h1>Exercise</h1><pre id="code" contenteditable="true" aria-label="Code editor" style="min-height:60px;border:1px solid #999">old_program()</pre></main>
 <script>document.getElementById('code').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a')e.preventDefault();});</script>`),

@@ -7,7 +7,7 @@ import { ApiError, ms, now } from './util.ts';
 export type SectionState = {
   url: string; title: string; text: string;
   controls: { role: string; name: string; disabled?: boolean }[];
-  blanks: { index: number; value: string; placeholder: string }[];
+  blanks: { index: number; value: string; placeholder: string; selector?: string }[];
   editor: { index: number; type: string; text: string; locked: boolean; value_source: string };
   found: boolean;
 };
@@ -74,12 +74,16 @@ export async function section(rt: BrowserRuntime, body: { session?: string; edit
       const isBlanks = blankBlocks.includes(editor);
       const type = isBlanks ? 'blanks' : editor.env?.editor ? 'ace' : cls.includes('monaco') ? 'monaco' : cls.includes('CodeMirror') ? 'codemirror5' : cls.includes('cm-editor') ? 'codemirror6' : editor.tagName.toLowerCase() === 'textarea' ? 'textarea' : 'contenteditable';
       // Fill-in-the-blank exercises render text inputs inside the code area; report them so the agent can decide.
-      const blanks = Array.from((root as Element).querySelectorAll('input[type="text"],input:not([type])'))
+      // A blank block's own inputs (not other fields of the section); each is tagged so it can be filled exactly —
+      // a page-wide "first textbox" is the hidden input of whatever editor comes first (often a locked example).
+      const blanks = Array.from(((isBlanks ? editor : root) as Element).querySelectorAll('input[type="text"],input:not([type])'))
         .filter((el) => vis(el))
         .slice(0, 20)
         .map((el, index) => {
           const inp = el as HTMLInputElement;
-          return { index, value: inp.value, placeholder: inp.getAttribute('placeholder') ?? '', ...(inp.disabled || inp.readOnly ? { disabled: true } : {}) };
+          const mark = `${idx}-${index}`;
+          inp.setAttribute('data-apex-blank', mark);
+          return { index, value: inp.value, placeholder: inp.getAttribute('placeholder') ?? '', selector: `[data-apex-blank="${mark}"]`, ...(inp.disabled || inp.readOnly ? { disabled: true } : {}) };
         });
       const ed = editor.env?.editor;
       const blankText = (): string => {

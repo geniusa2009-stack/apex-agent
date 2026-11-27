@@ -104,6 +104,8 @@ func newFakeBrowser(t *testing.T, pages ...map[string]any) *fakeBrowser {
 			writeJSON(w, map[string]any{"ok": true, "locator": "role=radio[name=\"42\"]"})
 		case "/v1/visual":
 			writeJSON(w, map[string]any{"matches": []any{}})
+		case "/v1/nav":
+			writeJSON(w, map[string]any{"outcome": "completed", "reason": "input holds the value (verified)"})
 		default:
 			writeStatus(w, 404, map[string]any{"code": "not_found", "message": "unknown route"})
 		}
@@ -493,34 +495,26 @@ func TestQureoReadExerciseWaitsForASinglePageAppToRender(t *testing.T) {
 	}
 }
 
-func TestQureoFillEditorPressesThePageResetWhenTheEditorIsLocked(t *testing.T) {
+// A locked editor is reported, never "unlocked" by pressing the page's retry/reset control: on a completed exercise
+// that control restarts it and erases the learner's progress.
+func TestQureoFillEditorNeverPressesResetWhenTheEditorIsLocked(t *testing.T) {
 	page := map[string]any{"url": "https://me-tp.qureo.education/chapter/511004/lecture/511004010", "title": "Practice", "text": "",
 		"controls": []any{map[string]any{"role": "button", "name": "أعد المحاولة", "kind": "button"}},
 		"editors":  []any{map[string]any{"type": "ace", "index": float64(0)}}}
 	fb := newFakeBrowser(t, page)
 	fb.lockedOnce = true
 	r := qureoRegistry(t, fb, nil)
-	code := "apples = 2\napples = apples + 8\nprint(apples)"
-	out, err := r.Execute(context.Background(), "qureo.fill_editor", &Call{Args: map[string]any{"code": code}})
+	out, err := r.Execute(context.Background(), "qureo.fill_editor", &Call{Args: map[string]any{"code": "apples = 2\nprint(apples)"}})
 	if err != nil {
 		t.Fatalf("fill_editor: %v", err)
 	}
-	if out["verified"] != true || fmt.Sprint(out["reset_clicked"]) == "" {
-		t.Fatalf("the locked editor was not unlocked through the page reset: %+v", out)
+	if out["verified"] == true || out["locked"] != true || fmt.Sprint(out["locked_reason"]) == "" {
+		t.Fatalf("a locked editor must be reported as locked: %+v", out)
 	}
-	var resetClicked, refilled bool
 	for _, req := range fb.requests {
-		switch req["_path"] {
-		case "/v1/act":
-			resetClicked = true
-		case "/v1/editor":
-			if resetClicked && req["op"] == "set" {
-				refilled = true
-			}
+		if req["_path"] == "/v1/act" {
+			t.Fatalf("no control may be pressed for a locked editor: %+v", req)
 		}
-	}
-	if !refilled {
-		t.Fatalf("the code was not entered again after the reset: %+v", fb.requests)
 	}
 }
 
@@ -653,7 +647,7 @@ func TestQureoRevealExampleSaysSoWhenThereIsNoPanel(t *testing.T) {
 	}
 }
 
-func TestQureoFillPressesTheResetConfirmationWhenThePageAsks(t *testing.T) {
+func TestQureoFillNeverConfirmsAResetDialog(t *testing.T) {
 	dialog := map[string]any{"url": "https://me-tp.qureo.education/lesson/1", "title": "Practice", "text": "هل تريد إعادة تعيين الكود؟",
 		"dialogs":  []any{map[string]any{"name": "Reset code", "text": "Reset?", "buttons": []any{"إلغاء", "إعادة تعيين"}}},
 		"controls": []any{map[string]any{"role": "button", "name": "إعادة تعيين الكود"}, map[string]any{"role": "button", "name": "إعادة تعيين"}},
@@ -671,14 +665,8 @@ func TestQureoFillPressesTheResetConfirmationWhenThePageAsks(t *testing.T) {
 			actions = append(actions, fmt.Sprint(tgt["name"]))
 		}
 	}
-	confirmed := false
-	for _, a := range actions {
-		if a == "إعادة تعيين" {
-			confirmed = true
-		}
-	}
-	if !confirmed {
-		t.Fatalf("the confirmation control was never pressed: %v", actions)
+	if len(actions) != 0 {
+		t.Fatalf("no reset or confirmation control may be pressed: %v", actions)
 	}
 }
 

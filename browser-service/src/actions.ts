@@ -338,8 +338,14 @@ async function scopeToEditor(page: Page, editorIndex: number, target: Target): P
       const owner = el.closest('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor');
       return !owner || owner === el;
     };
-    const editors = Array.from(document.querySelectorAll('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor,textarea'))
-      .filter((e) => primary(e) && (e as HTMLElement).getBoundingClientRect().height > 0);
+    const shown = (e: Element) => (e as HTMLElement).getBoundingClientRect().height > 0;
+    // Same order as the section read (and observations): live editors first, then fill-in-the-blank code blocks —
+    // otherwise an exercise index that counts blank blocks points past the list and the scope is silently lost.
+    const blankBlocks = Array.from(document.querySelectorAll('.ace_static_highlight, pre, code')).filter((b) =>
+      shown(b) && !b.closest('.monaco-editor,.CodeMirror,.cm-editor,.ace_editor') && !b.parentElement?.closest('.ace_static_highlight, pre, code') &&
+      b.querySelector('input[type="text"], input:not([type])') !== null);
+    const editors = [...Array.from(document.querySelectorAll('.ace_editor,.monaco-editor,.CodeMirror,.cm-editor,textarea'))
+      .filter((e) => primary(e) && shown(e)), ...blankBlocks];
     const editor = editors[idx];
     if (!editor) return '';
     const nameOf = (el: Element) => norm(el.textContent || el.getAttribute('aria-label') || (el as HTMLInputElement).value);
