@@ -91,3 +91,13 @@ func TestQureoBlankExerciseBelowALockedExample(t *testing.T) {
 		t.Fatal("no page-wide action may be used to fill a blank")
 	}
 }
+
+func TestLastQuestionKeepsOnlyTheOpenQuestion(t *testing.T) {
+	st := "intro\nسؤال\nأي مما يلي يدل على تحقق الشرطين 1 و2 معا؟\nالإجابة الصحيحة هي... \"and\"!\nسؤال\nأي مما يلي يدل على تحقق الشرط 1 أو الشرط 2؟"
+	if got := lastQuestion(st); got != "أي مما يلي يدل على تحقق الشرط 1 أو الشرط 2؟" {
+		t.Fatalf("got %q", got)
+	}
+	if got := lastQuestion("سؤال\nonly one"); got != "سؤال\nonly one" {
+		t.Fatalf("a single question is kept whole: %q", got)
+	}
+}

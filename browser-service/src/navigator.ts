@@ -222,13 +222,13 @@ function candidates(frame: Frame, t: TargetSpec): Locator[] {
   // A CSS selector is authoritative: the other fields only narrow it. Never fall back to "any button" (role alone)
   // when the selector matches nothing — that is how an unrelated control gets clicked.
   if (t.css) return [t.text ? frame.locator(t.css).filter({ hasText: t.text }) : frame.locator(t.css)];
+  // enabled: skip controls the page has disabled (a disabled "Next", or an answered question's options)
+  const st = t.enabled ? { disabled: false } : {};
   if (t.pattern) {
     const re = new RegExp(t.pattern, 'iu');
-    // enabled: skip controls the page has disabled (a disabled "Next" is not a way forward)
-    const st = t.enabled ? { disabled: false } : {};
     out.push(frame.getByRole('button', { name: re, includeHidden: true, ...st }), frame.getByRole('link', { name: re, includeHidden: true, ...st }));
   }
-  if (t.role) out.push(frame.getByRole(t.role as Parameters<Frame['getByRole']>[0], t.name ? { name: t.name, exact: !!t.exact, includeHidden: true } : { includeHidden: true }));
+  if (t.role) out.push(frame.getByRole(t.role as Parameters<Frame['getByRole']>[0], t.name ? { name: t.name, exact: !!t.exact, includeHidden: true, ...st } : { includeHidden: true, ...st }));
   if (t.text) out.push(frame.getByText(t.text, { exact: !!t.exact }));
   if (!t.role && t.name) out.push(frame.getByRole('button', { name: t.name, exact: !!t.exact, includeHidden: true }), frame.getByRole('link', { name: t.name, exact: !!t.exact, includeHidden: true }));
   return out;

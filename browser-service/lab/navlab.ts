@@ -202,6 +202,9 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
   // A lesson check question whose radio inputs are 0x0 and drawn through their labels.
   '/navlab/drawn-radios': () =>
     page('Drawn radios', `<main><h2>Question</h2><p>Which means both conditions hold?</p><ul>${['a and b', 'a or b'].map((t, i) => `<li><label for="q-${i}"><span><input type="radio" id="q-${i}" name="q-${t}" value="${i + 1}" style="position:absolute;width:0;height:0;opacity:0"><span class="dot"></span></span><span>${t}</span></label></li>`).join('')}</ul><button>Next</button></main>`),
+  // Two lesson questions with identical option names: the first is answered (disabled), the second is open.
+  '/navlab/two-questions': () =>
+    page('Two questions', `<main>${[0, 1].map((q) => `<section><h2>Question</h2><ul>${['a and b', 'a or b'].map((t, i) => `<li><label for="q${q}-${i}"><span><input type="radio" id="q${q}-${i}" name="q${q}-${t}" ${q === 0 ? 'disabled' + (i === 0 ? ' checked' : '') : ''} style="position:absolute;width:0;height:0;opacity:0"><span class="dot"></span></span><span>${t}</span></label></li>`).join('')}</ul></section>`).join('')}</main>`),
   '/navlab/editor-noselectall': () =>
     page('No select-all', `<main><h1>Exercise</h1><pre id="code" contenteditable="true" aria-label="Code editor" style="min-height:60px;border:1px solid #999">old_program()</pre></main>
 <script>document.getElementById('code').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a')e.preventDefault();});</script>`),

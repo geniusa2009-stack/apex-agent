@@ -199,3 +199,14 @@ describe('choices drawn through their labels', () => {
     assert.deepEqual(radios, ['a and b', 'a or b'], JSON.stringify(p.controls));
   });
 });
+
+describe('enabled-only targets', () => {
+  test('an option named like an answered question\'s option resolves to the open question', async () => {
+    await open('/navlab/two-questions');
+    const r = (await post('/v1/nav', { op: 'interact', action: 'check', target: { role: 'radio', name: 'a or b', exact: true, enabled: true } })).json;
+    assert.equal(r.outcome, 'completed', JSON.stringify(r));
+    const p = (await post('/v1/observe', {})).json.page;
+    const checked = p.controls.filter((c: any) => c.role === 'radio' && c.checked).map((c: any) => `${c.name}${c.disabled ? ' (answered)' : ''}`);
+    assert.deepEqual(checked.sort(), ['a and b (answered)', 'a or b']);
+  });
+});

@@ -245,6 +245,11 @@ func registerQureoMode(r *Registry, d Deps) {
 					}
 				}
 				ex = qureo.ParseExercise(page, ed, starter, strArg(c.Args, "hint_language"))
+				// A conversation can hold several questions: the open one is the last, and the earlier ones (with the
+				// platform's feedback on them) would mislead the solver.
+				if ex.ExerciseType == "multiple_choice" {
+					ex.Statement = lastQuestion(ex.Statement)
+				}
 				// The exercise's own example panel ("example: result"), when the section shows it, states the expected
 				// output: verification can then compare the platform's printed result with it.
 				if len(ex.Examples) == 0 {
@@ -572,7 +577,7 @@ func registerQureoMode(r *Registry, d Deps) {
 				}
 				// A radio drawn by CSS keeps its input at 0x0: the navigation engine selects it through its label and
 				// verifies the state on that very input. The generic action is the fallback for other option widgets.
-				sel, selErr := d.Browser.Do(ctx, "/v1/nav", map[string]any{"op": "interact", "action": "check", "target": map[string]any{"role": "radio", "name": code, "exact": true}, "session": session, "timeout_ms": 15000.0})
+				sel, selErr := d.Browser.Do(ctx, "/v1/nav", map[string]any{"op": "interact", "action": "check", "target": map[string]any{"role": "radio", "name": code, "exact": true, "enabled": true}, "session": session, "timeout_ms": 15000.0})
 				if selErr == nil && (sel["outcome"] == "completed" || sel["outcome"] == "no_action_needed") {
 					// selected and verified by the engine
 				} else if _, err := d.Browser.Do(ctx, "/v1/act", act); err != nil {
@@ -1397,4 +1402,18 @@ func fillBlanksFromCode(ctx context.Context, br *browser.Client, session string,
 		out["code_hash"] = qureo.CodeHash(code)
 	}
 	return out, nil
+}
+
+var questionMarker = regexp.MustCompile(`(?m)^\s*(سؤال|Question|問題|質問)\s*[0-9０-９]*\s*[:：]?\s*$`)
+
+// lastQuestion keeps the text after the last question marker when a statement holds several questions.
+func lastQuestion(statement string) string {
+	locs := questionMarker.FindAllStringIndex(statement, -1)
+	if len(locs) < 2 {
+		return statement
+	}
+	if q := strings.TrimSpace(statement[locs[len(locs)-1][1]:]); q != "" {
+		return q
+	}
+	return statement
 }
