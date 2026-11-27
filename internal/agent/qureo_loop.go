@@ -498,6 +498,11 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 			return true
 		}
 	}
+	// Searching can mount a lesson-completion gate after the earlier gate probe.
+	// Re-evaluate it once before declaring the page exhausted; never force disabled controls.
+	if a.qureoCompleteGate(ctx, s) {
+		return true
+	}
 	return false
 }
 

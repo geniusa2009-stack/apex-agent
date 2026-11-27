@@ -27,6 +27,7 @@ type navFake struct {
 	revealed  bool
 	advanced  bool
 	advanceOK bool
+	gateReady bool
 	srv       *httptest.Server
 }
 
@@ -52,6 +53,8 @@ func newNavFake(t *testing.T, advanceOK bool) *navFake {
 				eds = append(eds, map[string]any{"type": "ace", "index": 0.0})
 			}
 			out["page"] = map[string]any{"url": url, "title": "Lesson", "text": "lesson text", "controls": []any{}, "editors": eds}
+		case "/v1/gate":
+			out = map[string]any{"found": f.gateReady, "actionable": f.gateReady, "completed": f.gateReady, "navigated": f.gateReady}
 		case "/v1/prepare":
 			out = map[string]any{"ready": true}
 		case "/v1/links":
@@ -167,5 +170,18 @@ func TestSessionDurationIsAJSONNumber(t *testing.T) {
 	}
 	if sessionDurationMS(nil) != 0 {
 		t.Fatal("missing timing")
+	}
+}
+
+func TestQureoAdvanceRechecksGateAfterLazyContentSearch(t *testing.T) {
+	f := newNavFake(t, false)
+	f.gateReady = true
+	a := navAgent(t, f)
+	s := qureo.NewSession(qureo.DefaultLimits())
+	if !a.qureoAdvance(context.Background(), s) {
+		t.Fatal("late completion gate mistaken for end of available work")
+	}
+	if f.calls[len(f.calls)-1] != "/v1/gate" {
+		t.Fatalf("did not recheck gate: %v", f.calls)
 	}
 }
