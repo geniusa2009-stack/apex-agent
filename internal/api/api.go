@@ -879,9 +879,10 @@ func (s *Server) dashboard() http.Handler {
 // ---- continuous QUREO mode ----
 
 type qureoStartRequest struct {
-	MaxAttemptsPerExercise int `json:"max_attempts_per_exercise"`
-	MaxDurationSec         int `json:"max_duration_s"`
-	CyclePauseMS           int `json:"cycle_pause_ms"`
+	TestAccount            bool `json:"test_account"`
+	MaxAttemptsPerExercise int  `json:"max_attempts_per_exercise"`
+	MaxDurationSec         int  `json:"max_duration_s"`
+	CyclePauseMS           int  `json:"cycle_pause_ms"`
 }
 
 // qureoStart begins a supervised continuous session that keeps solving until it is stopped or blocked.
@@ -891,7 +892,7 @@ func (s *Server) qureoStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid_request", err.Error())
 		return
 	}
-	sess, err := s.Agent.StartQureoSession(qureo.Limits{MaxAttemptsPerExercise: req.MaxAttemptsPerExercise,
+	sess, err := s.Agent.StartQureoSession(qureo.Limits{TestAccount: req.TestAccount, MaxAttemptsPerExercise: req.MaxAttemptsPerExercise,
 		MaxDurationSec: req.MaxDurationSec, CyclePauseMS: req.CyclePauseMS})
 	if err != nil {
 		writeErr(w, 503, "qureo_unavailable", err.Error())

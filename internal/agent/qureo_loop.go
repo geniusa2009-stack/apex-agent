@@ -405,7 +405,7 @@ func (a *Agent) qureoCompleteGate(ctx context.Context, s *qureo.Session) bool {
 	a.qureoSetStep(s, "Checking whether this screen waits behind a checkbox")
 	out, err := a.qureoCall(ctx, s, "browser.gate", map[string]any{})
 	if err != nil || out == nil || out["found"] != true {
-		return false
+		return a.qureoTestConfirmation(ctx, s)
 	}
 	if out["actionable"] != true {
 		if reason := fmt.Sprint(out["reason"]); reason != "" && reason != "null" && reason != "<nil>" {

@@ -24,9 +24,10 @@ const (
 
 // Limits bound a session without turning it into a fixed-exercise run.
 type Limits struct {
-	MaxAttemptsPerExercise int `json:"max_attempts_per_exercise"`
-	MaxDurationSec         int `json:"max_duration_s"`
-	CyclePauseMS           int `json:"cycle_pause_ms"`
+	TestAccount            bool `json:"test_account"`
+	MaxAttemptsPerExercise int  `json:"max_attempts_per_exercise"`
+	MaxDurationSec         int  `json:"max_duration_s"`
+	CyclePauseMS           int  `json:"cycle_pause_ms"`
 }
 
 // DefaultLimits are the bounds used when the caller sets none.
