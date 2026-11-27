@@ -47,3 +47,44 @@ func TestNumberedCodeQuestionIsInsideAssessmentWithoutOptions(t *testing.T) {
 		t.Fatal("lesson classified as assessment")
 	}
 }
+
+func TestMultiItemChecklistPreservesCheckedAndRequiresAllItems(t *testing.T) {
+	s := qureo.NewSession(qureo.DefaultLimits())
+	s.Limits.TestAccount = true
+	boxes := []any{map[string]any{"role": "checkbox", "name": "Item A", "checked": true}, map[string]any{"role": "checkbox", "name": "Item B", "checked": false}, map[string]any{"role": "checkbox", "name": "Item C", "checked": false}, map[string]any{"role": "button", "name": "فهمت", "disabled": true}}
+	pg := map[string]any{"url": "https://me-tp.qureo.education/chapter/12/lecture/1", "controls": boxes}
+	pending, _, ok := testConfirmationTargets(s, pg)
+	if !ok || len(pending) != 2 || pending[0] != "Item B" || pending[1] != "Item C" {
+		t.Fatalf("%v %v", pending, ok)
+	}
+	boxes[1].(map[string]any)["checked"] = true
+	boxes[2].(map[string]any)["checked"] = true
+	if pending, _, ok = testConfirmationTargets(s, pg); !ok || len(pending) != 0 {
+		t.Fatal("checked items must not be toggled", pending)
+	}
+	boxes[2].(map[string]any)["checked"] = false
+	boxes[2].(map[string]any)["disabled"] = true
+	if _, _, ok = testConfirmationTargets(s, pg); ok {
+		t.Fatal("disabled unchecked control accepted")
+	}
+	boxes[2].(map[string]any)["disabled"] = false
+	boxes[2].(map[string]any)["name"] = "Item A"
+	if _, _, ok = testConfirmationTargets(s, pg); ok {
+		t.Fatal("ambiguous checkbox accepted")
+	}
+}
+
+func TestHiddenCheckboxLabelGrounding(t *testing.T) {
+	m := map[string]any{"tag": "input", "display": "none", "attrs": map[string]any{"label": "Item B"}, "chain": []any{"input#b", "span", "label.Check"}}
+	desc := map[string]any{"matches": []any{m}}
+	if !checkboxHasVisibleLabel(desc, "Item B") {
+		t.Fatal("observed label association missed")
+	}
+	if checkboxHasVisibleLabel(desc, "Other") {
+		t.Fatal("unrelated label accepted")
+	}
+	desc["matches"] = []any{m, m}
+	if checkboxHasVisibleLabel(desc, "Item B") {
+		t.Fatal("ambiguous input accepted")
+	}
+}

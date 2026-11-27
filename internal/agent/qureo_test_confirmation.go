@@ -8,73 +8,117 @@ import (
 	"strings"
 )
 
-// Only an explicitly authorized test-account session may simulate this acknowledgement.
-// It is never stored as human mastery and cannot confirm account/settings forms.
-func testConfirmationTargets(s *qureo.Session, pg map[string]any) (string, string, bool) {
+// Explicit test-account acknowledgement only; never human mastery or account forms.
+// Return only unchecked controls, preserving every checkbox already checked.
+func testConfirmationTargets(s *qureo.Session, pg map[string]any) ([]string, string, bool) {
 	if !s.Limits.TestAccount {
-		return "", "", false
+		return nil, "", false
 	}
 	u, err := url.Parse(fmt.Sprint(pg["url"]))
 	if err != nil || u.Hostname() != "me-tp.qureo.education" || !strings.Contains(u.Path, "/lecture/") {
-		return "", "", false
+		return nil, "", false
 	}
-	box, button := "", ""
+	var pending []string
 	boxes, buttons := 0, 0
+	button := ""
+	seen := map[string]bool{}
 	for _, raw := range asAnySlice(pg["controls"]) {
 		c := asAnyMap(raw)
 		name := strings.TrimSpace(fmt.Sprint(c["name"]))
 		if c["role"] == "checkbox" {
 			boxes++
-			if c["checked"] == true || c["disabled"] == true {
-				return "", "", false
+			if name == "" || name == "<nil>" || seen[name] {
+				return nil, "", false
 			}
-			box = name
+			seen[name] = true
+			if c["checked"] != true {
+				if c["disabled"] == true {
+					return nil, "", false
+				}
+				pending = append(pending, name)
+			}
 		}
-		if c["role"] == "button" && name == "فهمت" && c["disabled"] == true {
+		if c["role"] == "button" && name == "فهمت" {
 			buttons++
 			button = name
 		}
 	}
-	return box, button, boxes == 1 && buttons == 1 && box != "" && box != "<nil>"
+	return pending, button, boxes > 0 && boxes <= 12 && buttons == 1
 }
 func (a *Agent) qureoTestConfirmation(ctx context.Context, s *qureo.Session) bool {
 	if !s.Limits.TestAccount {
 		return false
 	}
-	read, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full"})
+	observe := func() (map[string]any, error) {
+		r, e := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full"})
+		return asAnyMap(r["page"]), e
+	}
+	pg, err := observe()
 	if err != nil {
 		return false
 	}
-	pg := asAnyMap(read["page"])
-	box, button, ok := testConfirmationTargets(s, pg)
+	pending, button, ok := testConfirmationTargets(s, pg)
 	if !ok {
 		return false
 	}
 	before := fmt.Sprint(pg["url"])
-	a.qureoSetStep(s, "Test-account acknowledgement: automation, not human mastery")
-	_, err = a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "interact", "action": "check", "target": map[string]any{"role": "checkbox", "name": box, "exact": true}, "policy": "operator"})
-	if err != nil {
+	a.qureoSetStep(s, "Test-account checklist: verify all items, preserve checked controls; not human mastery")
+	for _, name := range pending {
+		pg, err = observe()
+		if err != nil || fmt.Sprint(pg["url"]) != before {
+			return false
+		}
+		current, _, valid := testConfirmationTargets(s, pg)
+		if !valid {
+			return false
+		}
+		needed := false
+		for _, n := range current {
+			if n == name {
+				needed = true
+			}
+		}
+		if !needed {
+			continue
+		}
+		action, target := "check", map[string]any{"role": "checkbox", "name": name, "exact": true}
+		if desc, e := a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "describe", "target": target}); e == nil && checkboxHasVisibleLabel(desc, name) {
+			action, target = "click", map[string]any{"text": name, "exact": true}
+		}
+		_, err = a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "interact", "action": action, "target": target, "policy": "operator"})
+		if err != nil {
+			return false
+		}
+		pg, err = observe()
+		if err != nil || fmt.Sprint(pg["url"]) != before {
+			return false
+		}
+		remaining, _, valid := testConfirmationTargets(s, pg)
+		if !valid {
+			return false
+		}
+		for _, n := range remaining {
+			if n == name {
+				return false
+			}
+		}
+	}
+	pg, err = observe()
+	if err != nil || fmt.Sprint(pg["url"]) != before {
 		return false
 	}
-	read, err = a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "full"})
-	if err != nil {
+	remaining, _, valid := testConfirmationTargets(s, pg)
+	if !valid || len(remaining) > 0 {
 		return false
 	}
-	pg = asAnyMap(read["page"])
-	if fmt.Sprint(pg["url"]) != before {
-		return false
-	}
-	checked, enabled := false, false
+	enabled := false
 	for _, raw := range asAnySlice(pg["controls"]) {
 		c := asAnyMap(raw)
-		if c["role"] == "checkbox" && c["name"] == box && c["checked"] == true {
-			checked = true
-		}
 		if c["role"] == "button" && c["name"] == button && c["disabled"] != true {
 			enabled = true
 		}
 	}
-	if !checked || !enabled {
+	if !enabled {
 		return false
 	}
 	_, err = a.qureoCall(ctx, s, "browser.nav", map[string]any{"op": "interact", "action": "click", "target": map[string]any{"role": "button", "name": button, "exact": true}, "policy": "operator"})
@@ -82,4 +126,23 @@ func (a *Agent) qureoTestConfirmation(ctx context.Context, s *qureo.Session) boo
 		return false
 	}
 	return a.qureoWaitForNavigation(ctx, s, before)
+}
+
+// Ground label clicks in one observed hidden input and its associated label.
+func checkboxHasVisibleLabel(desc map[string]any, name string) bool {
+	matches := asAnySlice(desc["matches"])
+	if len(matches) != 1 {
+		return false
+	}
+	el := asAnyMap(matches[0])
+	attrs := asAnyMap(el["attrs"])
+	if el["tag"] != "input" || el["display"] != "none" || attrs["label"] != name {
+		return false
+	}
+	for _, raw := range asAnySlice(el["chain"]) {
+		if strings.HasPrefix(fmt.Sprint(raw), "label") {
+			return true
+		}
+	}
+	return false
 }

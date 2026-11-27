@@ -426,13 +426,13 @@ func (a *Agent) qureoCompleteGate(ctx context.Context, s *qureo.Session) bool {
 		if reason := fmt.Sprint(out["reason"]); reason != "" && reason != "null" && reason != "<nil>" {
 			a.log.Info("qureo session: a checkbox gate was not acted on", "reason", reason, "url", fmt.Sprint(out["url"]))
 		}
-		return false
+		return a.qureoTestConfirmation(ctx, s)
 	}
 	if out["completed"] == true && out["navigated"] == true {
 		a.publish("qureo.session", "", map[string]any{"event": "gate_completed", "url_after": out["url_after"]})
 		return true
 	}
-	return false
+	return a.qureoTestConfirmation(ctx, s)
 }
 
 // qureoAdvance follows the page's own route onward — the next lesson, the chapter review, the next chapter — by
