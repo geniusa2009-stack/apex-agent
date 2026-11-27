@@ -194,6 +194,13 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 				continue
 			}
 		}
+		// A tool may navigate successfully before the destination finishes rendering.
+		// Never fall back to an editor snapshot from the previous page.
+		if fresh, err := a.qureoCall(ctx, s, "browser.observe", map[string]any{"mode": "compact"}); err == nil {
+			if current := fmt.Sprint(asAnyMap(fresh["page"])["url"]); current != "" && current != "<nil>" && current != url {
+				continue
+			}
+		}
 		if len(editors) == 0 {
 			// A screen that waits behind a checkbox is settled first: the box is ticked through a real click, its state
 			// verified, and the button it unblocks pressed. A box the platform disabled is reported, never forced.
