@@ -38,3 +38,12 @@ func TestTestAccountToolApprovalIsExplicitAndLimited(t *testing.T) {
 		}
 	}
 }
+
+func TestNumberedCodeQuestionIsInsideAssessmentWithoutOptions(t *testing.T) {
+	if !assessmentStateInside(map[string]any{"has_editor": true, "question": "سؤال8\nSynthetic code requirement"}) {
+		t.Fatal("numbered code question treated as outside assessment")
+	}
+	if assessmentStateInside(map[string]any{"has_editor": true, "question": "ordinary lesson"}) {
+		t.Fatal("lesson classified as assessment")
+	}
+}

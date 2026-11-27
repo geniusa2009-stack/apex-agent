@@ -530,7 +530,7 @@ func (a *Agent) qureoTakeAssessment(ctx context.Context, s *qureo.Session) bool 
 		state, err = a.qureoCall(ctx, s, "browser.quiz", map[string]any{"op": "state"})
 	}
 	label, url := "", fmt.Sprint(state["url"])
-	inside := err == nil && (len(asAnySlice(state["options"])) > 0 || asAnyMap(state["buttons"])["start"] == true)
+	inside := err == nil && assessmentStateInside(state)
 	if !inside {
 		if err != nil {
 			a.log.Info("qureo assessment: the question could not be read", "err", err.Error())
@@ -1279,4 +1279,8 @@ func sessionDurationMS(v any) float64 {
 
 func testAccountToolApproval(s *qureo.Session, name string) bool {
 	return s.Limits.TestAccount && (name == "qureo.run" || name == "browser.quiz")
+}
+
+func assessmentStateInside(state map[string]any) bool {
+	return len(asAnySlice(state["options"])) > 0 || asAnyMap(state["buttons"])["start"] == true || (state["has_editor"] == true && qureo.NumberedQuestionQuestion(fmt.Sprint(state["question"])))
 }
