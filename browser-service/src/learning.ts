@@ -85,8 +85,10 @@ const hasDialog = (p?: PageState | null) => !!p?.landmarks.some((l) => l.startsW
 const union = (a: string[] = [], b: string[] = []) => [...new Set([...a, ...b])].slice(0, 12);
 
 /** The conditions one successful execution of a step shows: where it ran and what it achieved. */
+const resolvedOf = (o: Record<string, any>): ResolvedElement | undefined => (o.element && typeof o.element === 'object' ? (o.element as ResolvedElement) : undefined);
+
 function observeConditions(st: Step, o: Record<string, any>, before: PageState | null | undefined, after: PageState | null | undefined, urlBefore: string, urlAfter: string): { pre: Pre; post: Post } {
-  const el = o.element as ResolvedElement | undefined;
+  const el = resolvedOf(o);
   const pre: Pre = { paths: [pathPattern(urlBefore)], landmarks: el && el.region !== 'document' ? [el.region] : [], ...(el ? { region: el.region } : {}) };
   if (!sameUrl(urlBefore, urlAfter)) {
     const post: Post = { kind: 'navigate', paths: [pathPattern(urlAfter)] };
@@ -122,7 +124,7 @@ function checkPost(post: Post | undefined, o: Record<string, any>, before: PageS
   const navigated = !sameUrl(urlBefore, urlAfter);
   if (after?.login && !before?.login) return { verdict: 'unexpected_transition', why: `landed on a sign-in page (${urlAfter})` };
   if (!post) return { verdict: 'verified', why: '' };
-  const el = o.element as ResolvedElement | undefined;
+  const el = resolvedOf(o);
   if (post.kind === 'navigate') {
     if (!navigated) return outcome === 'no_action_needed' ? { verdict: 'verified', why: '' } : { verdict: 'failed', why: 'expected to arrive on another page; the page did not change' };
     if (post.href_match && el?.href && !sameUrl(el.href, urlAfter)) return { verdict: 'unexpected_transition', why: `the link leads to ${el.href} but the page is ${urlAfter}` };
@@ -365,7 +367,7 @@ export class Learning {
         let c = checkPost(st.post, r, before, after, before.url, urlAfter, mode);
         if (!st.post && c.verdict === 'verified' && st.expect_navigation && sameUrl(before.url, urlAfter) && r.outcome !== 'no_action_needed') c = { verdict: 'failed', why: 'the expected navigation did not happen' };
         if (r.lifecycle?.id) annotateAction(s, r.lifecycle.id, { verdict: c.verdict });
-        const el = r.element as ResolvedElement | undefined;
+        const el = resolvedOf(r);
         results.push({ step: i, op: st.op, outcome: r.outcome, verdict: c.verdict, reason: String(c.why || r.reason || '').slice(0, 240), navigated: !sameUrl(before.url, urlAfter), from: before.url, to: urlAfter,
           waited_ms: ready.waited_ms, ...(el ? { element: { role: el.role, name: el.name.slice(0, 80), region: el.region, ...(el.href ? { href: el.href } : {}) } } : {}), ...(r.policy ? { policy: r.policy } : {}) });
         if (c.verdict !== 'verified') {

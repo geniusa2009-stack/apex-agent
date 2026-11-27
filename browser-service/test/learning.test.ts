@@ -263,6 +263,23 @@ describe('verified skill execution (course lab)', () => {
     assert.equal((await learn(api, { op: 'approve', skill: 'next-chapter', by: 'claude' })).json.skill.status, 'active');
   });
 
+  test('a reach-only step (no inspected element) is verified under page-type conditions', async () => {
+    await go('/chapter/1');
+    assert.equal((await learn(api, { op: 'demo_start', title: 'find the final test entry', intent: 'reach it' })).status, 422, 'a demonstration about a test is refused');
+    const d = (await learn(api, { op: 'demo_start', title: 'end of the list', intent: 'bring the last list item into view (reach only)' })).json.demo;
+    assert.match((await call(api, '/v1/nav', { op: 'reach', target: { text: 'Final test' } })).json.outcome, /reached|no_action_needed/);
+    await learn(api, { op: 'demo_stop' });
+    assert.equal((await learn(api, { op: 'propose', demo_id: d.id, name: 'see-last-item' })).status, 422, 'a step naming a test is never learned');
+    const d2 = (await learn(api, { op: 'demo_start', title: 'find chapter 4', intent: 'bring chapter 4 into view' })).json.demo;
+    await call(api, '/v1/nav', { op: 'reach', target: { text: 'Functions' } });
+    await learn(api, { op: 'demo_stop' });
+    const sk2 = (await learn(api, { op: 'propose', demo_id: d2.id, name: 'see-chapter-4' })).json.skill;
+    await go('/chapter/2');
+    const v = (await learn(api, { op: 'verify', skill: sk2.id })).json;
+    assert.equal(v.verdict, 'verified', JSON.stringify(v));
+    assert.equal(v.skill.steps[0].post.effect, 'visible');
+  });
+
   test('skills approved before conditions existed are suspended until re-verified; their history is kept', async () => {
     const dir2 = mkdtempSync(join(tmpdir(), 'apex-learn-migr-'));
     const old = { id: 'skill_old', name: 'old-back', intent: '', site: lab, url_pattern: '.*', page_kinds: [], semantic: [], failure_patterns: [], recovery: [],
