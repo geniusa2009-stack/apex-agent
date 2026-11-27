@@ -31,6 +31,7 @@ type fakeBrowser struct {
 	multiLineCollapse bool
 	lockedOnce        bool             // the editor is locked until the page's reset control is pressed
 	sections          []map[string]any // /v1/section responses, consumed in order (last one repeats)
+	navOutcome        string           // /v1/nav interact outcome (default "completed")
 	srv               *httptest.Server
 }
 
@@ -105,7 +106,11 @@ func newFakeBrowser(t *testing.T, pages ...map[string]any) *fakeBrowser {
 		case "/v1/visual":
 			writeJSON(w, map[string]any{"matches": []any{}})
 		case "/v1/nav":
-			writeJSON(w, map[string]any{"outcome": "completed", "reason": "input holds the value (verified)"})
+			o := f.navOutcome
+			if o == "" {
+				o = "completed"
+			}
+			writeJSON(w, map[string]any{"outcome": o, "reason": "fake navigation engine"})
 		default:
 			writeStatus(w, 404, map[string]any{"code": "not_found", "message": "unknown route"})
 		}
@@ -278,12 +283,16 @@ func TestQureoFillEditorSelectsVisibleOption(t *testing.T) {
 	if out["verified"] != true || out["selection_hash"] != qureo.CodeHash("choice:42") {
 		t.Fatalf("choice output = %+v", out)
 	}
-	act := fb.lastRequest("/v1/act")
-	if act["action"] != "check" {
-		t.Errorf("the option must be selected through a normal input action: %+v", act)
+	// selected through the navigation engine (label click for drawn radios, verified on the input itself)
+	nav := fb.lastRequest("/v1/nav")
+	if nav["action"] != "check" {
+		t.Errorf("the option must be selected through a normal input action: %+v", nav)
 	}
-	if target, _ := act["target"].(map[string]any); target["name"] != "42" {
-		t.Errorf("wrong option target: %+v", act["target"])
+	if target, _ := nav["target"].(map[string]any); target["name"] != "42" || target["role"] != "radio" {
+		t.Errorf("wrong option target: %+v", nav["target"])
+	}
+	if fb.count("/v1/act") != 0 {
+		t.Errorf("no fallback action when the engine selected the option")
 	}
 }
 
@@ -291,6 +300,7 @@ func TestQureoFillEditorFallsBackToClickForNonCheckboxOptions(t *testing.T) {
 	after := map[string]any{"url": "https://me-tp.qureo.education/quiz/2", "title": "Quiz", "text": "Pick one",
 		"controls": []any{map[string]any{"role": "radio", "name": "B", "checked": true}}, "editors": []any{}}
 	fb := newFakeBrowser(t, after, after)
+	fb.navOutcome = "not_found" // the engine finds no radio named B: the generic action is the fallback
 	fb.failAct = "not_found"
 	r := qureoRegistry(t, fb, nil)
 	if _, err := r.Execute(context.Background(), "qureo.fill_editor", &Call{Args: map[string]any{"code": "B", "kind": "choice"}}); err != nil {

@@ -152,8 +152,15 @@ export function collectPage(opts: { maxText: number; maxControls: number; mark?:
   const mark = opts.mark;
   const markHits: { el: Element; role: string; name: string; region?: string; row?: string }[] = [];
   const norm = (x: string) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+  // A radio/checkbox drawn by CSS keeps its real input at 0x0: its visible label is the control a user clicks.
+  const drawnChoice = (el: Element): boolean => {
+    const inp = el as HTMLInputElement;
+    if (inp.type !== 'radio' && inp.type !== 'checkbox') return false;
+    const lab = inp.labels?.[0];
+    return !!lab && vis(lab);
+  };
   for (const el of Array.from(document.querySelectorAll(sel))) {
-    if ((el as HTMLInputElement).type === 'hidden' || !vis(el)) continue;
+    if ((el as HTMLInputElement).type === 'hidden' || (!vis(el) && !drawnChoice(el))) continue;
     const role = roleOf(el) || 'generic';
     const name = accName(el);
     if (mark) {

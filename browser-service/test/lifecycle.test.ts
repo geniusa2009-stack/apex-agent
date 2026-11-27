@@ -190,3 +190,12 @@ describe('toggles verified on the element that was acted on', () => {
     assert.deepEqual((await (await fetch(lab + '/navlab/api/state')).json()).clicks, ['understood']);
   });
 });
+
+describe('choices drawn through their labels', () => {
+  test('0x0 radio inputs with visible labels are observed as radio controls named by their labels', async () => {
+    await open('/navlab/drawn-radios');
+    const p = (await post('/v1/observe', {})).json.page;
+    const radios = p.controls.filter((c: any) => c.role === 'radio').map((c: any) => c.name);
+    assert.deepEqual(radios, ['a and b', 'a or b'], JSON.stringify(p.controls));
+  });
+});

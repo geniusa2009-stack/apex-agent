@@ -199,6 +199,9 @@ if(ok)document.querySelector('input[name=fitbBlock1]').disabled=true;}</script>`
     page('Key points', `<main><ul>${[1, 2].map((n) => `<li><label for="cb${n}"><span><input type="checkbox" id="cb${n}" name="summaryCheck${n}" style="position:absolute;width:0;height:0;opacity:0"><span>✓</span></span><span>Point ${n}</span></label></li>`).join('')}</ul>
 <button id="ok" disabled onclick="hit('understood')">Understood</button><p id="status"></p></main>
 <script>document.querySelectorAll('input[name^=summaryCheck]').forEach(i=>i.addEventListener('change',()=>{document.getElementById('ok').disabled=![...document.querySelectorAll('input[name^=summaryCheck]')].every(x=>x.checked)}))</script>`),
+  // A lesson check question whose radio inputs are 0x0 and drawn through their labels.
+  '/navlab/drawn-radios': () =>
+    page('Drawn radios', `<main><h2>Question</h2><p>Which means both conditions hold?</p><ul>${['a and b', 'a or b'].map((t, i) => `<li><label for="q-${i}"><span><input type="radio" id="q-${i}" name="q-${t}" value="${i + 1}" style="position:absolute;width:0;height:0;opacity:0"><span class="dot"></span></span><span>${t}</span></label></li>`).join('')}</ul><button>Next</button></main>`),
   '/navlab/editor-noselectall': () =>
     page('No select-all', `<main><h1>Exercise</h1><pre id="code" contenteditable="true" aria-label="Code editor" style="min-height:60px;border:1px solid #999">old_program()</pre></main>
 <script>document.getElementById('code').addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a')e.preventDefault();});</script>`),

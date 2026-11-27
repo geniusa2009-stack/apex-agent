@@ -570,7 +570,12 @@ func registerQureoMode(r *Registry, d Deps) {
 				if c.IdempotencyKey != "" {
 					act["idempotency_key"] = c.IdempotencyKey
 				}
-				if _, err := d.Browser.Do(ctx, "/v1/act", act); err != nil {
+				// A radio drawn by CSS keeps its input at 0x0: the navigation engine selects it through its label and
+				// verifies the state on that very input. The generic action is the fallback for other option widgets.
+				sel, selErr := d.Browser.Do(ctx, "/v1/nav", map[string]any{"op": "interact", "action": "check", "target": map[string]any{"role": "radio", "name": code, "exact": true}, "session": session, "timeout_ms": 15000.0})
+				if selErr == nil && (sel["outcome"] == "completed" || sel["outcome"] == "no_action_needed") {
+					// selected and verified by the engine
+				} else if _, err := d.Browser.Do(ctx, "/v1/act", act); err != nil {
 					// Some quizzes use options that are not checkboxes: a click is the normal user action there.
 					var be *browser.Error
 					if errors.As(err, &be) && (be.Code == "not_found" || be.Code == "unsupported") {

@@ -94,7 +94,12 @@ func candidateOut(c qureo.Candidate, ex qureo.PageExercise, source string) map[s
 	if c.Language == "" && c.Kind == "code" {
 		c.Language = ex.Language
 	}
-	out := map[string]any{"kind": c.Kind, "code": c.Code, "choice": c.Choice, "language": c.Language, "strategy": c.Strategy,
+	code := c.Code
+	if c.Kind == "choice" && strings.TrimSpace(code) == "" {
+		// the downstream steps (validate, select, run, verify) take the option text as their "code"
+		code = c.Choice
+	}
+	out := map[string]any{"kind": c.Kind, "code": code, "choice": c.Choice, "language": c.Language, "strategy": c.Strategy,
 		"confidence": c.Confidence, "rule": c.Rule, "explanation": c.Explanation, "source": source,
 		"fingerprint": ex.Fingerprint, "exercise_type": ex.ExerciseType}
 	out["code_hash"] = candidateHash(c.Kind, candidateText(c))
