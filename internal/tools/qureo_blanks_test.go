@@ -140,3 +140,17 @@ func TestVerifyAcceptsTheExerciseLockAfterThisRun(t *testing.T) {
 		t.Fatalf("an exercise still open after the run is not accepted: %+v", out)
 	}
 }
+
+// Live case (chapter 10 lecture 2): every editor on the page is locked and the lesson waits for its newest example to
+// be run; the first editor is an earlier example.
+func TestChooseEditorTakesTheNewestWhenAllAreLocked(t *testing.T) {
+	page := map[string]any{"editors": []any{
+		map[string]any{"type": "ace", "index": 0.0, "locked": true}, map[string]any{"type": "ace", "index": 1.0, "locked": true},
+		map[string]any{"type": "ace", "index": 2.0, "locked": true}}}
+	if _, pos := chooseEditorAt(page); pos != 2 {
+		t.Fatalf("pos %d", pos)
+	}
+	if !sameProgram("print(\"warm\")  \r\nprint(\"warm\")", "print(\"warm\")\nprint(\"warm\")\n") || sameProgram("", "") {
+		t.Fatal("sameProgram")
+	}
+}

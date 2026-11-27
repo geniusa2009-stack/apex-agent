@@ -32,3 +32,32 @@ func TestSolutionsFollowTheExercisesCompactLayout(t *testing.T) {
 		t.Fatalf("kept = %q", kept["code"])
 	}
 }
+
+// Live case (chapter 10 lecture 1): "from line 3, enter the program shown". A fixed rule replaced the given lines
+// with nonsense and every model then rewrote `points = 3500` as `points = 3000`; the platform answered "let's
+// review the code" each time.
+func TestContinueFromLineKeepsTheGivenLines(t *testing.T) {
+	stmt := "جرّب كتابة الكود!\nابتداءً من السطر الثالث، أدخل نفس البرنامج الموضح أدناه.\n\nif people >= 2 and points >= 3000:\n    print(\"Save 20%\")\n\nنسخ النص: Save 20%\nتلميحات"
+	ex := qureo.PageExercise{Statement: stmt, StarterCode: "people = 2\npoints = 3500"}
+	cand, ok := continueFromLine(ex)
+	want := "people = 2\npoints = 3500\nif people >= 2 and points >= 3000:\n    print(\"Save 20%\")"
+	if !ok || cand.Code != want {
+		t.Fatalf("ok=%v code=%q", ok, cand.Code)
+	}
+	// a model answer that rewrote a given line gets it back
+	out := candidateOut(qureo.Candidate{Kind: "code", Code: "people = 2\npoints = 3000\nif people >= 2 and points >= 3000:\n    print(\"Save 20%\")"}, ex, "model")
+	if out["code"] != want {
+		t.Fatalf("given line not restored: %q", out["code"])
+	}
+	if givenLines("اكتب برنامجا") != 0 {
+		t.Fatal("no given lines without the instruction")
+	}
+}
+
+func TestShownProgramRestoresLostIndentation(t *testing.T) {
+	stmt := "ابتداءً من السطر الثالث، أدخل نفس البرنامج الموضح أدناه.\n\nif people >= 2 and points >= 3000:\nprint(\"Save 20%\")\nelse:\nprint(\"No\")\n\nنسخ النص"
+	want := "if people >= 2 and points >= 3000:\n    print(\"Save 20%\")\nelse:\n    print(\"No\")"
+	if got := shownProgram(stmt); got != want {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,7 +65,21 @@ func (a *Agent) qureoSolve(ctx context.Context, c *tools.Call) (map[string]any, 
 			}
 		}
 	}
-	if cand, ok := qureo.Deterministic(ex); ok && !tried[candidateHash(cand.Kind, candidateText(cand))] {
+	// A locked editor that already holds a program is an example to run exactly as shown: nothing is generated.
+	if ed := ex.Editor; ed != nil && ed["locked"] == true && strings.TrimSpace(ex.StarterCode) != "" && len(ex.Choices) == 0 {
+		cand := qureo.Candidate{Kind: "code", Code: ex.StarterCode, Language: "python", Strategy: "deterministic:run-as-shown", Confidence: 0.99,
+			Rule: "run-as-shown", Explanation: "the exercise shows a locked program to run unchanged"}
+		if !tried[candidateHash(cand.Kind, candidateText(cand))] {
+			return candidateOut(cand, ex, "deterministic rules"), nil
+		}
+	}
+	// "From line N, enter the program shown": the given lines stay exactly as they are and the shown program follows.
+	if cand, ok := continueFromLine(ex); ok && !tried[candidateHash(cand.Kind, candidateText(cand))] {
+		return candidateOut(cand, ex, "deterministic rules"), nil
+	}
+	// In a "from line N" exercise the generic rules would rewrite the given lines (live: they replaced them with an
+	// unrelated print): a repair goes to the model, whose answer keeps the given lines (keepGivenLines).
+	if cand, ok := qureo.Deterministic(ex); givenLines(ex.Statement) == 0 && ok && !tried[candidateHash(cand.Kind, candidateText(cand))] {
 		return candidateOut(cand, ex, "deterministic rules"), nil
 	}
 
@@ -96,6 +112,7 @@ func candidateOut(c qureo.Candidate, ex qureo.PageExercise, source string) map[s
 	}
 	if c.Kind == "code" {
 		c.Code = compactLike(c.Code, ex.StarterCode) // before hashing: every later step sees the same program
+		c.Code = keepGivenLines(c.Code, ex)
 	}
 	code := c.Code
 	if c.Kind == "choice" && strings.TrimSpace(code) == "" {
@@ -332,4 +349,113 @@ func compactLike(code, starter string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// fromLineRe: "starting from line N (enter/write) …" — the lines before N are given by the exercise.
+var fromLineRe = regexp.MustCompile(`(?i)(?:ابتداء[ًا]?|بدءا|بدءًا|بداية)\s*من\s*السطر\s*(ال\p{L}+|\d+)|from line\s*(\d+)|(\d+)\s*行目から`)
+
+var arabicOrdinal = map[string]int{"الأول": 1, "الاول": 1, "الثاني": 2, "الثالث": 3, "الرابع": 4, "الخامس": 5, "السادس": 6, "السابع": 7, "الثامن": 8, "التاسع": 9, "العاشر": 10}
+
+// givenLines is how many leading lines the statement says are given (0 when it says nothing).
+func givenLines(stmt string) int {
+	m := fromLineRe.FindStringSubmatch(stmt)
+	if m == nil {
+		return 0
+	}
+	for _, g := range m[1:] {
+		if g == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(g); err == nil {
+			return n - 1
+		}
+		if n, ok := arabicOrdinal[g]; ok {
+			return n - 1
+		}
+	}
+	return 0
+}
+
+// shownProgram is the program the statement displays after its instruction line: the code-looking lines up to the
+// next prose line.
+func shownProgram(stmt string) string {
+	loc := fromLineRe.FindStringIndex(stmt)
+	if loc == nil {
+		return ""
+	}
+	rest := stmt[loc[1]:]
+	if i := strings.Index(rest, "\n"); i >= 0 {
+		rest = rest[i+1:]
+	}
+	codeLine := regexp.MustCompile(`^\s*(if|elif|else|for|while|def|return|print|[A-Za-z_][A-Za-z0-9_]*\s*(=|\(|\+=|-=))|^\s{2,}\S`)
+	var out []string
+	for _, l := range strings.Split(rest, "\n") {
+		if strings.TrimSpace(l) == "" {
+			if len(out) > 0 {
+				break
+			}
+			continue
+		}
+		if !codeLine.MatchString(l) {
+			break
+		}
+		out = append(out, strings.TrimRight(l, " \t"))
+	}
+	return strings.Join(reindent(out), "\n")
+}
+
+// reindent restores Python block indentation when the page text lost it (every line flush left): a line after one
+// ending in ":" goes one level in; elif/else/except/finally come back out to their block's level.
+func reindent(lines []string) []string {
+	for _, l := range lines {
+		if strings.HasPrefix(l, " ") || strings.HasPrefix(l, "\t") {
+			return lines // indentation survived: keep it as shown
+		}
+	}
+	depth := 0
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if depth > 0 && regexp.MustCompile(`^(elif|else|except|finally)\b`).MatchString(t) {
+			depth--
+		}
+		out = append(out, strings.Repeat("    ", depth)+t)
+		if strings.HasSuffix(t, ":") {
+			depth++
+		}
+	}
+	return out
+}
+
+// continueFromLine builds the solution of "from line N, enter the program shown": the starter's first N-1 lines,
+// unchanged, followed by the shown program.
+func continueFromLine(ex qureo.PageExercise) (qureo.Candidate, bool) {
+	n := givenLines(ex.Statement)
+	prog := shownProgram(ex.Statement)
+	starter := strings.Split(strings.TrimRight(ex.StarterCode, "\n"), "\n")
+	if n <= 0 || prog == "" || len(starter) < n {
+		return qureo.Candidate{}, false
+	}
+	src := strings.Join(append(append([]string{}, starter[:n]...), strings.Split(prog, "\n")...), "\n")
+	return qureo.Candidate{Kind: "code", Code: src, Language: "python", Strategy: "deterministic:continue-from-line", Confidence: 0.95,
+		Rule: "continue-from-line", Explanation: "the statement gives the first lines and shows the program to enter from the next line"}, true
+}
+
+// keepGivenLines restores the lines the statement says are given, when a candidate rewrote them (live: a model
+// changed `points = 3500` to `points = 3000` and the platform kept answering "let's review the code").
+func keepGivenLines(code string, ex qureo.PageExercise) string {
+	n := givenLines(ex.Statement)
+	starter := strings.Split(strings.TrimRight(ex.StarterCode, "\n"), "\n")
+	lines := strings.Split(code, "\n")
+	if n <= 0 || len(starter) < n || len(lines) < n {
+		return code
+	}
+	name := regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=`)
+	for i := 0; i < n; i++ {
+		a, b := name.FindStringSubmatch(starter[i]), name.FindStringSubmatch(lines[i])
+		if a == nil || b == nil || a[1] != b[1] {
+			return code // not the same given line: leave the candidate alone
+		}
+	}
+	return strings.Join(append(append([]string{}, starter[:n]...), lines[n:]...), "\n")
 }

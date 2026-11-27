@@ -86,6 +86,15 @@ func chooseEditorAt(page map[string]any) (map[string]any, int) {
 			return eds[named].(map[string]any), named
 		}
 		if first >= 0 {
+			if !editableOnly {
+				// every editor is locked: in a lesson that reveals itself step by step the active one is the newest,
+				// at the bottom (an example waiting to be run), not the first example on the page
+				for i := len(eds) - 1; i >= 0; i-- {
+					if m, _ := eds[i].(map[string]any); m != nil {
+						return m, i
+					}
+				}
+			}
 			return eds[first].(map[string]any), first
 		}
 	}
@@ -607,6 +616,15 @@ func registerQureoMode(r *Registry, d Deps) {
 			if ed := mapArg(c.Args, "editor"); ed != nil && fmt.Sprint(ed["type"]) == "blanks" {
 				idx, _ := ed["index"].(float64)
 				return fillBlanksFromCode(ctx, d.Browser, session, int(idx), code)
+			}
+			// A locked editor that already holds exactly this program (an example to run as shown): nothing is
+			// written; its own read-back is the proof of what will run.
+			if ed := mapArg(c.Args, "editor"); ed != nil && ed["locked"] == true {
+				if rd, err := d.Browser.Do(ctx, "/v1/editor", map[string]any{"op": "read", "editor": editorTarget(ed), "session": session}); err == nil &&
+					sameProgram(fmt.Sprint(rd["text"]), code) {
+					return map[string]any{"kind": "code", "verified": true, "unchanged": true, "code_hash": qureo.CodeHash(code), "editor": ed,
+						"read_method": rd["method"], "strategy": "run-as-shown"}, nil
+				}
 			}
 			// Entering the solution into the exercise's own editor is the authorized replacement of its content.
 			body := map[string]any{"op": "set", "code": code, "session": session, "replace": true}
@@ -1469,4 +1487,17 @@ func sectionLocked(sec, ed map[string]any) bool {
 		}
 	}
 	return true
+}
+
+// sameProgram compares two programs ignoring line-ending style, trailing spaces and non-breaking spaces.
+func sameProgram(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\u00a0", " ")
+		lines := strings.Split(s, "\n")
+		for i, l := range lines {
+			lines[i] = strings.TrimRight(l, " \t")
+		}
+		return strings.TrimSpace(strings.Join(lines, "\n"))
+	}
+	return norm(a) != "" && norm(a) == norm(b)
 }
