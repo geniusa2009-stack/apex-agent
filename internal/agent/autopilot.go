@@ -224,8 +224,8 @@ type Evidence struct {
 }
 
 type decision struct {
-	Action, Ref, Value, URL, Section, Reason, Level string
-	Control                                         *pageControl
+	Action, Ref, Value, URL, Section, Reason, Level, Proposal string
+	Control                                                   *pageControl
 }
 
 type autopilot struct {
@@ -301,6 +301,9 @@ func (a *Agent) runAutopilot(ctx context.Context, c *tools.Call) (map[string]any
 		d := ap.decide(view)
 		if d == nil {
 			d = ap.decideVisual(ctx, view)
+		}
+		if d == nil {
+			d = ap.decideStagehand(ctx, view)
 		}
 		if d == nil {
 			// Keep a reserve before the task deadline so a slow model ends the run as "incomplete" with its trajectory, not as a lost step.
@@ -765,6 +768,19 @@ func (ap *autopilot) act(ctx context.Context, v pageView, d *decision, iter int)
 	var out map[string]any
 	var err error
 	switch d.Action {
+	case "advisor_click":
+		ap.tried[v.URL+"|click|"+d.Control.Name+"|"+d.Control.Row]++
+		out, err = ap.exec(ctx, "browser.advisor", map[string]any{"op": "execute", "token": d.Proposal, "expected_url": d.URL, "timeout_ms": 10000.0}, key)
+		st.MS = float64(time.Since(start).Milliseconds())
+		if err != nil {
+			st.Result = "error: " + truncate(err.Error(), 160)
+			ap.record(st)
+			return err
+		}
+		st.Verified, _ = out["verified"].(bool)
+		st.Result = "destination verification: " + fmt.Sprint(out["outcome"])
+		ap.record(st)
+		return nil
 	case "click", "press", "select", "fill":
 		ap.tried[v.URL+"|click|"+d.Control.Name+"|"+d.Control.Row]++
 		args := map[string]any{"action": d.Action, "target": map[string]any{"ref": d.Ref}}

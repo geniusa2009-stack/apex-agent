@@ -9,6 +9,7 @@ import { gate } from './gate.ts';
 import { quiz } from './quiz.ts';
 import { lastPageOf, nav, persistNavStates } from './navigator.ts';
 import { Learning, learn } from './learning.ts';
+import { StagehandAdvisor } from './stagehand-advisor.ts';
 import { ActionLog, Controller, JsonStore, acquireProcessLock, cdpPort, foreignCdpClients } from './control.ts';
 import type { Lease, ProcessLock } from './control.ts';
 import { join } from 'node:path';
@@ -50,7 +51,7 @@ function readOnly(key: string, body: any): boolean {
   return false;
 }
 
-export type AppOptions = { stateDir?: string; processLock?: ProcessLock };
+export type AppOptions = { stateDir?: string; processLock?: ProcessLock; advisor?: StagehandAdvisor };
 
 export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
   // Persistent state is opt-in: the service entrypoint passes <artifacts>/state; an embedded or test app gets its own
@@ -67,6 +68,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
   const inflight = new Map<string, Promise<unknown>>();
   persistNavStates(join(stateDir, 'nav.json'));
   const learning = new Learning(rt, stateDir);
+  const advisor = opts.advisor ?? new StagehandAdvisor();
   rt.lastPageOf ??= lastPageOf;
   let foreign: { at: number; clients: { pid: number; command: string }[] } = { at: 0, clients: [] };
   const foreignClients = () => {
@@ -76,7 +78,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
   };
   const controlStatus = () => ({ lease: controller.status(), process_lock: opts.processLock ? { path: opts.processLock.path, key: opts.processLock.key } : null,
     foreign_cdp_clients: foreignClients(), persisted_actions: actions.store.data.actions.length, state_dir: stateDir });
-  const routes: Record<string, (body: any) => Promise<unknown>> = {
+  const routes: Record<string, (body: any, signal?: AbortSignal) => Promise<unknown>> = {
     'POST /v1/navigate': (b) => navigate(rt, b),
     'POST /v1/observe': (b) => observe(rt, b),
     'POST /v1/act': (b) => act(rt, b),
@@ -90,6 +92,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
     'POST /v1/links': (b) => links(rt, b),
     'POST /v1/gate': (b) => gate(rt, b),
     'POST /v1/quiz': (b) => quiz(rt, b),
+    'POST /v1/advisor': (b, signal) => advisor.call(rt, b, signal),
     'POST /v1/nav': (b) => nav(rt, b),
     'GET /v1/nav': () => nav(rt, { op: 'state' }),
     'POST /v1/learn': (b) => learn(rt, learning, b),
@@ -140,6 +143,8 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
     if (!handler) return send(res, 404, { code: 'not_found', message: `unknown route ${key}` });
     try {
       const body = req.method === 'POST' ? await readJson(req) : {};
+      const requestAbort = new AbortController();
+      res.once('close', () => { if (!res.writableEnded) requestAbort.abort(); });
       if (!readOnly(key, body)) {
         controller.check((req.headers['x-apex-lease'] as string | undefined) ?? body.lease);
         delete body.lease;
@@ -151,7 +156,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
         // connection that dropped mid-action): wait for that run instead of acting a second time.
         const running = ik ? inflight.get(ik) : undefined;
         if (running) return send(res, 200, { ...((await running) as object), deduplicated: true, in_flight: true });
-        const p = handler(body);
+        const p = handler(body, requestAbort.signal);
         if (ik) inflight.set(ik, p.catch(() => ({ outcome: 'failed', reason: 'the original request failed' })));
         try {
           const result = await p;
@@ -161,7 +166,7 @@ export function createApp(rt: BrowserRuntime, opts: AppOptions = {}): Server {
           if (ik) inflight.delete(ik);
         }
       }
-      send(res, 200, await handler(body));
+      send(res, 200, await handler(body, requestAbort.signal));
     } catch (err) {
       const e = classify(err);
       if (e.status >= 500) rt.lastError = e.message;

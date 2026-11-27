@@ -1,0 +1,25 @@
+{
+  "live": true,
+  "final_worker": true,
+  "expected": [
+    "e1"
+  ],
+  "correct": true,
+  "result": {
+    "refs": [
+      "e1"
+    ],
+    "model": "qwen2.5-coder:3b",
+    "calls": 1,
+    "sdk": "4.5.0",
+    "duration_ms": 8751,
+    "usage": {
+      "inputTokens": 452,
+      "outputTokens": 52,
+      "reasoningTokens": 0,
+      "cachedInputTokens": 0,
+      "inferenceTimeMs": 6957
+    }
+  },
+  "total_ms": 9920
+}

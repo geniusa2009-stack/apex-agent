@@ -1,0 +1,206 @@
+{
+  "created_at": "2026-11-27T13:21:29.627Z",
+  "sdk": "4.5.0",
+  "model": "qwen2.5-coder:3b",
+  "methodology": "Real Chromium + Stagehand + Ollama. Hand-authored expected destination. Deterministic named-locator baseline is NOT an equivalent reasoning benchmark. Three examples cannot establish general superiority or p95/p99.",
+  "rows": [
+    {
+      "id": "installation",
+      "baseline_ms": 663,
+      "baseline_verified": true,
+      "baseline_outcome": "completed",
+      "outcome": "verified",
+      "verified": true,
+      "selected": {
+        "tag": "a",
+        "role": "link",
+        "name": "Installation guide",
+        "text": "Installation guide",
+        "href": "http://127.0.0.1:57931/done/installation",
+        "region": "main",
+        "context": [],
+        "in_menu": false
+      },
+      "metrics": {
+        "refs": [
+          "e2"
+        ],
+        "model": "qwen2.5-coder:3b",
+        "calls": 1,
+        "sdk": "4.5.0",
+        "duration_ms": 20252,
+        "usage": {
+          "inputTokens": 459,
+          "outputTokens": 47,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 3885
+        }
+      },
+      "evidence": {
+        "element": {
+          "tag": "a",
+          "role": "link",
+          "name": "Installation guide",
+          "text": "Installation guide",
+          "href": "http://127.0.0.1:57931/done/installation",
+          "region": "main",
+          "context": [],
+          "in_menu": false
+        },
+        "before": {
+          "url": "http://127.0.0.1:57931/installation",
+          "title": "",
+          "landmarks": [
+            "main"
+          ],
+          "landmark_text": "Documentation | ",
+          "login": false
+        },
+        "after": {
+          "url": "http://127.0.0.1:57931/done/installation",
+          "title": "",
+          "landmarks": [
+            "main"
+          ],
+          "landmark_text": "Requested guide opened | ",
+          "login": false
+        },
+        "expected_url": "http://127.0.0.1:57931/done/installation"
+      },
+      "total_ms": 27095
+    },
+    {
+      "id": "arabic",
+      "baseline_ms": 1710,
+      "baseline_verified": true,
+      "baseline_outcome": "completed",
+      "outcome": "verified",
+      "verified": true,
+      "selected": {
+        "tag": "a",
+        "role": "link",
+        "name": "الحلقات التكرارية",
+        "text": "الحلقات التكرارية",
+        "href": "http://127.0.0.1:57931/done/arabic",
+        "region": "main",
+        "context": [],
+        "in_menu": false
+      },
+      "metrics": {
+        "refs": [
+          "e2"
+        ],
+        "model": "qwen2.5-coder:3b",
+        "calls": 1,
+        "sdk": "4.5.0",
+        "duration_ms": 42020,
+        "usage": {
+          "inputTokens": 471,
+          "outputTokens": 55,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 3968
+        }
+      },
+      "evidence": {
+        "element": {
+          "tag": "a",
+          "role": "link",
+          "name": "الحلقات التكرارية",
+          "text": "الحلقات التكرارية",
+          "href": "http://127.0.0.1:57931/done/arabic",
+          "region": "main",
+          "context": [],
+          "in_menu": false
+        },
+        "before": {
+          "url": "http://127.0.0.1:57931/arabic",
+          "title": "",
+          "landmarks": [
+            "main"
+          ],
+          "landmark_text": "Documentation | ",
+          "login": false
+        },
+        "after": {
+          "url": "http://127.0.0.1:57931/done/arabic",
+          "title": "",
+          "landmarks": [
+            "main"
+          ],
+          "landmark_text": "Requested guide opened | ",
+          "login": false
+        },
+        "expected_url": "http://127.0.0.1:57931/done/arabic"
+      },
+      "total_ms": 48341
+    },
+    {
+      "id": "context",
+      "baseline_ms": 631,
+      "baseline_verified": true,
+      "baseline_outcome": "completed",
+      "outcome": "verified",
+      "verified": true,
+      "selected": {
+        "tag": "a",
+        "role": "link",
+        "name": "Environment configuration guide",
+        "text": "Environment configuration guide",
+        "href": "http://127.0.0.1:57931/done/context",
+        "region": "main",
+        "context": [],
+        "in_menu": false
+      },
+      "metrics": {
+        "refs": [
+          "e2"
+        ],
+        "model": "qwen2.5-coder:3b",
+        "calls": 1,
+        "sdk": "4.5.0",
+        "duration_ms": 9876,
+        "usage": {
+          "inputTokens": 429,
+          "outputTokens": 53,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 2562
+        }
+      },
+      "evidence": {
+        "element": {
+          "tag": "a",
+          "role": "link",
+          "name": "Environment configuration guide",
+          "text": "Environment configuration guide",
+          "href": "http://127.0.0.1:57931/done/context",
+          "region": "main",
+          "context": [],
+          "in_menu": false
+        },
+        "before": {
+          "url": "http://127.0.0.1:57931/context",
+          "title": "",
+          "landmarks": [
+            "main"
+          ],
+          "landmark_text": "Documentation | ",
+          "login": false
+        },
+        "after": {
+          "url": "http://127.0.0.1:57931/done/context",
+          "title": "",
+          "landmarks": [
+            "main"
+          ],
+          "landmark_text": "Requested guide opened | ",
+          "login": false
+        },
+        "expected_url": "http://127.0.0.1:57931/done/context"
+      },
+      "total_ms": 12137
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+?   	github.com/apex-agent/apex/cmd/apexd	[no test files]
+?   	github.com/apex-agent/apex/cmd/apexeval	[no test files]
+ok  	github.com/apex-agent/apex/examples/qureo-adapter	2.619s
+ok  	github.com/apex-agent/apex/internal/agent	4.819s
+?   	github.com/apex-agent/apex/internal/api	[no test files]
+?   	github.com/apex-agent/apex/internal/app	[no test files]
+?   	github.com/apex-agent/apex/internal/browser	[no test files]
+ok  	github.com/apex-agent/apex/internal/config	1.351s
+?   	github.com/apex-agent/apex/internal/events	[no test files]
+?   	github.com/apex-agent/apex/internal/execution	[no test files]
+ok  	github.com/apex-agent/apex/internal/memory	2.081s
+?   	github.com/apex-agent/apex/internal/metrics	[no test files]
+ok  	github.com/apex-agent/apex/internal/planner	1.409s
+ok  	github.com/apex-agent/apex/internal/providers	2.296s
+ok  	github.com/apex-agent/apex/internal/qureo	1.475s
+?   	github.com/apex-agent/apex/internal/research	[no test files]
+ok  	github.com/apex-agent/apex/internal/security	1.360s
+?   	github.com/apex-agent/apex/internal/semantic	[no test files]
+ok  	github.com/apex-agent/apex/internal/tools	7.373s
+?   	github.com/apex-agent/apex/internal/workspace	[no test files]
+?   	github.com/apex-agent/apex/migrations	[no test files]
+?   	github.com/apex-agent/apex/pkg/apexclient	[no test files]
+ok  	github.com/apex-agent/apex/tests	93.244s

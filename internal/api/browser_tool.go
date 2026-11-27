@@ -15,6 +15,7 @@ import (
 
 // operatorTools are the browser tools an operator may call directly. Assessment (quiz) and gate tools are excluded.
 var operatorTools = map[string]func(args map[string]any) bool{
+	"browser.advisor":    func(map[string]any) bool { return true },
 	"browser.nav":        func(map[string]any) bool { return true },
 	"browser.navigate":   func(map[string]any) bool { return true },
 	"browser.observe":    func(map[string]any) bool { return true },

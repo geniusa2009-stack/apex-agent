@@ -1,0 +1,31 @@
+test_bash (test_exec.TestOtherValidators.test_bash) ... ok
+test_css (test_exec.TestOtherValidators.test_css) ... ok
+test_html (test_exec.TestOtherValidators.test_html) ... ok
+test_javascript (test_exec.TestOtherValidators.test_javascript) ... ok
+test_sql (test_exec.TestOtherValidators.test_sql) ... ok
+test_arabic_identifiers_and_strings (test_exec.TestPythonValidation.test_arabic_identifiers_and_strings) ... ok
+test_compile_stage_error (test_exec.TestPythonValidation.test_compile_stage_error) ... ok
+test_parsing_never_executes (test_exec.TestPythonValidation.test_parsing_never_executes) ... ok
+test_risky_calls_flagged (test_exec.TestPythonValidation.test_risky_calls_flagged) ... ok
+test_syntax_error_location (test_exec.TestPythonValidation.test_syntax_error_location) ... ok
+test_valid (test_exec.TestPythonValidation.test_valid) ... ok
+test_c (test_exec.TestSandboxedExecution.test_c) ... ok
+test_cli_roundtrip (test_exec.TestSandboxedExecution.test_cli_roundtrip) ... ok
+test_javascript (test_exec.TestSandboxedExecution.test_javascript) ... ok
+test_memory_limit (test_exec.TestSandboxedExecution.test_memory_limit) ... ok
+test_network_blocked (test_exec.TestSandboxedExecution.test_network_blocked) ... ok
+test_output_cap (test_exec.TestSandboxedExecution.test_output_cap) ... ok
+test_sql (test_exec.TestSandboxedExecution.test_sql) ... ok
+test_ssh_dir_unreadable (test_exec.TestSandboxedExecution.test_ssh_dir_unreadable) ... ok
+test_stderr_captured (test_exec.TestSandboxedExecution.test_stderr_captured) ... ok
+test_stdin (test_exec.TestSandboxedExecution.test_stdin) ... ok
+test_stdout_and_exit_code (test_exec.TestSandboxedExecution.test_stdout_and_exit_code) ... ok
+test_timeout (test_exec.TestSandboxedExecution.test_timeout) ... ok
+test_validation_blocks_run (test_exec.TestSandboxedExecution.test_validation_blocks_run) ... ok
+test_write_inside_workdir_allowed (test_exec.TestSandboxedExecution.test_write_inside_workdir_allowed) ... ok
+test_write_outside_workdir_blocked (test_exec.TestSandboxedExecution.test_write_outside_workdir_blocked) ... ok
+
+----------------------------------------------------------------------
+Ran 26 tests in 3.218s
+
+OK

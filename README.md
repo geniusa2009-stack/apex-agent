@@ -124,6 +124,7 @@ docs/                see the table below; docs/eval holds benchmark results
 | [Configuration](docs/CONFIGURATION.md) | Every environment variable |
 | [Providers](docs/PROVIDERS.md) | Setup and measured routing |
 | [Browser](docs/BROWSER.md) | Autopilot levels, safety, recovery, limits |
+| [Stagehand trial](docs/STAGEHAND.md) | Opt-in grounded navigation advisor, setup, safety and live lab evidence |
 | [Memory](docs/MEMORY.md) | Storage, trust levels, retrieval, reuse blocking |
 | [Workspace](docs/WORKSPACE.md) | Multi-file changes with diffs, tests and rollback |
 | [Security](docs/SECURITY.md) | Whole-system review and regression tests |

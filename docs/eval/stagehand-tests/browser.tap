@@ -1,0 +1,1031 @@
+
+> apex-browser-service@0.1.0 test
+> node --test --test-concurrency=1 --test-timeout=180000 test/*.test.ts
+
+TAP version 13
+# Subtest: a restarted service re-adopts the tab its session was last working in
+ok 1 - a restarted service re-adopts the tab its session was last working in
+  ---
+  duration_ms: 972.625709
+  type: 'test'
+  ...
+# Subtest: viewport checks use the real window size when the browser has no fixed viewport (CDP)
+ok 2 - viewport checks use the real window size when the browser has no fixed viewport (CDP)
+  ---
+  duration_ms: 195.44075
+  type: 'test'
+  ...
+# Subtest: runtime & navigation
+    # Subtest: navigates, observes and reuses one browser
+    ok 1 - navigates, observes and reuses one browser
+      ---
+      duration_ms: 220.570834
+      type: 'test'
+      ...
+    # Subtest: skips redundant navigation
+    ok 2 - skips redundant navigation
+      ---
+      duration_ms: 8.526792
+      type: 'test'
+      ...
+    # Subtest: slow page loads; short timeout reports timeout
+    ok 3 - slow page loads; short timeout reports timeout
+      ---
+      duration_ms: 912.374375
+      type: 'test'
+      ...
+    # Subtest: rejects non-http schemes
+    ok 4 - rejects non-http schemes
+      ---
+      duration_ms: 2.025333
+      type: 'test'
+      ...
+    # Subtest: link click detects navigation
+    ok 5 - link click detects navigation
+      ---
+      duration_ms: 110.175667
+      type: 'test'
+      ...
+    1..5
+ok 3 - runtime & navigation
+  ---
+  duration_ms: 1260.061125
+  type: 'suite'
+  ...
+# Subtest: waiting & element resolution
+    # Subtest: waits for a delayed element (event-driven) and verifies outcome
+    ok 1 - waits for a delayed element (event-driven) and verifies outcome
+      ---
+      duration_ms: 463.930958
+      type: 'test'
+      ...
+    # Subtest: waits for slow content
+    ok 2 - waits for slow content
+      ---
+      duration_ms: 975.348208
+      type: 'test'
+      ...
+    # Subtest: clicks reliably while the element is constantly re-rendered (stale locators)
+    ok 3 - clicks reliably while the element is constantly re-rendered (stale locators)
+      ---
+      duration_ms: 200.102833
+      type: 'test'
+      ...
+    # Subtest: ambiguous targets are refused unless nth is explicit
+    ok 4 - ambiguous targets are refused unless nth is explicit
+      ---
+      duration_ms: 1694.757208
+      type: 'test'
+      ...
+    # Subtest: not found reports what was tried
+    ok 5 - not found reports what was tried
+      ---
+      duration_ms: 4380.507375
+      type: 'test'
+      ...
+    # Subtest: Arabic accessible names
+    ok 6 - Arabic accessible names
+      ---
+      duration_ms: 177.909
+      type: 'test'
+      ...
+    1..6
+ok 4 - waiting & element resolution
+  ---
+  duration_ms: 7893.044166
+  type: 'suite'
+  ...
+# Subtest: forms, safety & duplicates
+    # Subtest: fills a form, detects validation errors, then submits once
+    ok 1 - fills a form, detects validation errors, then submits once
+      ---
+      duration_ms: 1822.645125
+      type: 'test'
+      ...
+    # Subtest: irreversible clicks require approval
+    ok 2 - irreversible clicks require approval
+      ---
+      duration_ms: 892.251333
+      type: 'test'
+      ...
+    # Subtest: refuses to type credentials
+    ok 3 - refuses to type credentials
+      ---
+      duration_ms: 28.366625
+      type: 'test'
+      ...
+    # Subtest: observation excludes hidden content
+    ok 4 - observation excludes hidden content
+      ---
+      duration_ms: 19.66525
+      type: 'test'
+      ...
+    # Subtest: incremental observation skips unchanged pages and diffs changed ones
+    ok 5 - incremental observation skips unchanged pages and diffs changed ones
+      ---
+      duration_ms: 929.853334
+      type: 'test'
+      ...
+    1..5
+ok 5 - forms, safety & duplicates
+  ---
+  duration_ms: 3693.111125
+  type: 'suite'
+  ...
+# Subtest: code editors
+    # Subtest: textarea: detect → enter → verify → submit → read result
+    ok 1 - textarea: detect → enter → verify → submit → read result
+      ---
+      duration_ms: 721.498083
+      type: 'test'
+      ...
+    # Subtest: contenteditable: detect → enter → verify → submit → read result
+    ok 2 - contenteditable: detect → enter → verify → submit → read result
+      ---
+      duration_ms: 726.546875
+      type: 'test'
+      ...
+    # Subtest: codemirror5: detect → enter → verify → submit → read result
+    ok 3 - codemirror5: detect → enter → verify → submit → read result
+      ---
+      duration_ms: 756.280917
+      type: 'test'
+      ...
+    # Subtest: monaco: detect → enter → verify → submit → read result
+    ok 4 - monaco: detect → enter → verify → submit → read result
+      ---
+      duration_ms: 1054.876792
+      type: 'test'
+      ...
+    # Subtest: a transparent textarea over a highlight layer is still a detected editor
+    ok 5 - a transparent textarea over a highlight layer is still a detected editor
+      ---
+      duration_ms: 490.118542
+      type: 'test'
+      ...
+    # Subtest: a click can be scoped to the section that owns a given editor
+    ok 6 - a click can be scoped to the section that owns a given editor
+      ---
+      duration_ms: 72.897375
+      type: 'test'
+      ...
+    # Subtest: a section read returns one exercise, not the whole page
+    ok 7 - a section read returns one exercise, not the whole page
+      ---
+      duration_ms: 15.316167
+      type: 'test'
+      ...
+    # Subtest: preparing a lazily rendered page mounts its sections, and clicking works through an overlay
+    ok 8 - preparing a lazily rendered page mounts its sections, and clicking works through an overlay
+      ---
+      duration_ms: 11344.149917
+      type: 'test'
+      ...
+    # Subtest: a disabled control is never pressed by the click fallbacks
+    ok 9 - a disabled control is never pressed by the click fallbacks
+      ---
+      duration_ms: 4328.048833
+      type: 'test'
+      ...
+    # Subtest: a checkbox gate is ticked, verified, and its button pressed
+    ok 10 - a checkbox gate is ticked, verified, and its button pressed
+      ---
+      duration_ms: 718.253333
+      type: 'test'
+      ...
+    # Subtest: a checkbox the platform disabled is reported, never forced
+    ok 11 - a checkbox the platform disabled is reported, never forced
+      ---
+      duration_ms: 10.918375
+      type: 'test'
+      ...
+    # Subtest: a multiple-choice option is selected through its visible label
+    ok 12 - a multiple-choice option is selected through its visible label
+      ---
+      duration_ms: 1347.185
+      type: 'test'
+      ...
+    # Subtest: link discovery reads the page's own forward links for navigation
+    ok 13 - link discovery reads the page's own forward links for navigation
+      ---
+      duration_ms: 10.576583
+      type: 'test'
+      ...
+    # Subtest: a section read separates the example panel from the hints that follow it
+    ok 14 - a section read separates the example panel from the hints that follow it
+      ---
+      duration_ms: 13.962541
+      type: 'test'
+      ...
+    # Subtest: an Ace editor is detected, reports its lock, and accepts code after the page reset
+    ok 15 - an Ace editor is detected, reports its lock, and accepts code after the page reset
+      ---
+      duration_ms: 1351.0355
+      type: 'test'
+      ...
+    # Subtest: a textarea holding old code is replaced, never appended to
+    ok 16 - a textarea holding old code is replaced, never appended to
+      ---
+      duration_ms: 942.569417
+      type: 'test'
+      ...
+    # Subtest: reports a wrong answer as an error, not success
+    ok 17 - reports a wrong answer as an error, not success
+      ---
+      duration_ms: 688.87475
+      type: 'test'
+      ...
+    1..17
+ok 6 - code editors
+  ---
+  duration_ms: 24593.932417
+  type: 'suite'
+  ...
+# Subtest: control & recovery
+    # Subtest: pause holds actions until resume; stop rejects them
+    ok 1 - pause holds actions until resume; stop rejects them
+      ---
+      duration_ms: 376.952417
+      type: 'test'
+      ...
+    # Subtest: recovers from a page (renderer) crash
+    ok 2 - recovers from a page (renderer) crash
+      ---
+      duration_ms: 549.842625
+      type: 'test'
+      ...
+    # Subtest: recovers from a full browser crash and restores the page
+    ok 3 - recovers from a full browser crash and restores the page
+      ---
+      duration_ms: 358.322792
+      type: 'test'
+      ...
+    # Subtest: health reports live state
+    ok 4 - health reports live state
+      ---
+      duration_ms: 2.308042
+      type: 'test'
+      ...
+    # Subtest: rejects browser-origin requests
+    ok 5 - rejects browser-origin requests
+      ---
+      duration_ms: 0.303292
+      type: 'test'
+      ...
+    1..5
+ok 7 - control & recovery
+  ---
+  duration_ms: 1287.880625
+  type: 'suite'
+  ...
+# Subtest: CDP attachment
+    # Subtest: attaches over CDP and reconnects after the browser restarts
+    ok 1 - attaches over CDP and reconnects after the browser restarts
+      ---
+      duration_ms: 2734.391583
+      type: 'test'
+      ...
+    1..1
+ok 8 - CDP attachment
+  ---
+  duration_ms: 2739.261208
+  type: 'suite'
+  ...
+# Subtest: single controller
+    # Subtest: a held lease locks state-changing requests to its holder; reads and emergency pause stay open
+    ok 1 - a held lease locks state-changing requests to its holder; reads and emergency pause stay open
+      ---
+      duration_ms: 1010.842833
+      type: 'test'
+      ...
+    # Subtest: an expired lease no longer locks the browser
+    ok 2 - an expired lease no longer locks the browser
+      ---
+      duration_ms: 5310.674458
+      type: 'test'
+      ...
+    # Subtest: a lease whose holder process exited is freed at once, not after its TTL
+    ok 3 - a lease whose holder process exited is freed at once, not after its TTL
+      ---
+      duration_ms: 14.403334
+      type: 'test'
+      ...
+    # Subtest: process lock: a live holder refuses a second controller; a dead holder is taken over
+    ok 4 - process lock: a live holder refuses a second controller; a dead holder is taken over
+      ---
+      duration_ms: 2.849542
+      type: 'test'
+      ...
+    1..4
+ok 9 - single controller
+  ---
+  duration_ms: 6342.593708
+  type: 'suite'
+  ...
+# Subtest: crash recovery, persistence and deduplication
+    # Subtest: a replayed idempotency key returns the recorded result after a restart; the click happens once
+    ok 1 - a replayed idempotency key returns the recorded result after a restart; the click happens once
+      ---
+      duration_ms: 1138.296125
+      type: 'test'
+      ...
+    # Subtest: a crashed tab is recovered and the navigation operation still completes
+    ok 2 - a crashed tab is recovered and the navigation operation still completes
+      ---
+      duration_ms: 3177.759625
+      type: 'test'
+      ...
+    # Subtest: a crashed browser process is relaunched and navigation continues
+    ok 3 - a crashed browser process is relaunched and navigation continues
+      ---
+      duration_ms: 1311.23425
+      type: 'test'
+      ...
+    1..3
+ok 10 - crash recovery, persistence and deduplication
+  ---
+  duration_ms: 5627.925791
+  type: 'suite'
+  ...
+# Subtest: fixes found on the live platform
+    # Subtest: a target above the starting position is found by searching upward after the bottom
+    ok 1 - a target above the starting position is found by searching upward after the bottom
+      ---
+      duration_ms: 24136.530417
+      type: 'test'
+      ...
+    # Subtest: a lesson kept covered by a lock layer is reported as blocked, not clicked
+    ok 2 - a lesson kept covered by a lock layer is reported as blocked, not clicked
+      ---
+      duration_ms: 1633.084375
+      type: 'test'
+      ...
+    # Subtest: a page that mounts its content after load is waited for, not reported empty
+    ok 3 - a page that mounts its content after load is waited for, not reported empty
+      ---
+      duration_ms: 4311.348041
+      type: 'test'
+      ...
+    # Subtest: a fill-in-the-blank exercise is detected as an editor, read, filled with verification, run, and its output read
+    ok 4 - a fill-in-the-blank exercise is detected as an editor, read, filled with verification, run, and its output read
+      ---
+      duration_ms: 906.243875
+      type: 'test'
+      ...
+    # Subtest: a locked lesson card (plain text, no link) is reported blocked quickly; an open one is followed
+    ok 5 - a locked lesson card (plain text, no link) is reported blocked quickly; an open one is followed
+      ---
+      duration_ms: 2050.256375
+      type: 'test'
+      ...
+    # Subtest: a sign-in wall is reported as blocked at once, for reach and advance
+    ok 6 - a sign-in wall is reported as blocked at once, for reach and advance
+      ---
+      duration_ms: 32.075667
+      type: 'test'
+      ...
+    # Subtest: advance finds a Next control that mounts only at the end of a nested panel, in one bounded search
+    ok 7 - advance finds a Next control that mounts only at the end of a nested panel, in one bounded search
+      ---
+      duration_ms: 1720.288583
+      type: 'test'
+      ...
+    1..7
+ok 11 - fixes found on the live platform
+  ---
+  duration_ms: 34790.27425
+  type: 'suite'
+  ...
+# Subtest: page understanding
+    # Subtest: identifies page type, regions, dialogs, tables and refs
+    ok 1 - identifies page type, regions, dialogs, tables and refs
+      ---
+      duration_ms: 227.96875
+      type: 'test'
+      ...
+    # Subtest: compact observation for LLM prompts is bounded and grounded
+    ok 2 - compact observation for LLM prompts is bounded and grounded
+      ---
+      duration_ms: 22.489083
+      type: 'test'
+      ...
+    1..2
+ok 12 - page understanding
+  ---
+  duration_ms: 255.728083
+  type: 'suite'
+  ...
+# Subtest: grounded action selection
+    # Subtest: acts on an observation ref and reports the verified target
+    ok 1 - acts on an observation ref and reports the verified target
+      ---
+      duration_ms: 128.623542
+      type: 'test'
+      ...
+    # Subtest: stale refs are detected after the page changes
+    ok 2 - stale refs are detected after the page changes
+      ---
+      duration_ms: 14.352625
+      type: 'test'
+      ...
+    # Subtest: disambiguates identical buttons by region and table row
+    ok 3 - disambiguates identical buttons by region and table row
+      ---
+      duration_ms: 155.8205
+      type: 'test'
+      ...
+    # Subtest: name-only resolution uses one in-page scan (fast)
+    ok 4 - name-only resolution uses one in-page scan (fast)
+      ---
+      duration_ms: 525.223125
+      type: 'test'
+      ...
+    # Subtest: visual (OCR) fallback clicks a canvas-only control
+    ok 5 - visual (OCR) fallback clicks a canvas-only control
+      ---
+      duration_ms: 5449.924791
+      type: 'test'
+      ...
+    1..5
+ok 13 - grounded action selection
+  ---
+  duration_ms: 6274.423083
+  type: 'suite'
+  ...
+# Subtest: tabs, history, dialogs, files, menus
+    # Subtest: follows a link that opens a new tab, lists and switches tabs
+    ok 1 - follows a link that opens a new tab, lists and switches tabs
+      ---
+      duration_ms: 894.381708
+      type: 'test'
+      ...
+    # Subtest: back and forward
+    ok 2 - back and forward
+      ---
+      duration_ms: 30.068667
+      type: 'test'
+      ...
+    # Subtest: native confirm is dismissed unless approved; alert is accepted
+    ok 3 - native confirm is dismissed unless approved; alert is accepted
+      ---
+      duration_ms: 124.66175
+      type: 'test'
+      ...
+    # Subtest: uploads only from permitted roots
+    ok 4 - uploads only from permitted roots
+      ---
+      duration_ms: 40.067
+      type: 'test'
+      ...
+    # Subtest: downloads are blocked unless explicitly allowed
+    ok 5 - downloads are blocked unless explicitly allowed
+      ---
+      duration_ms: 1716.192917
+      type: 'test'
+      ...
+    # Subtest: menus and tabs (ARIA widgets)
+    ok 6 - menus and tabs (ARIA widgets)
+      ---
+      duration_ms: 126.473875
+      type: 'test'
+      ...
+    # Subtest: extracts a documentation section by heading and a table
+    ok 7 - extracts a documentation section by heading and a table
+      ---
+      duration_ms: 14.2335
+      type: 'test'
+      ...
+    # Subtest: select_text and read_text
+    ok 8 - select_text and read_text
+      ---
+      duration_ms: 22.560708
+      type: 'test'
+      ...
+    1..8
+ok 14 - tabs, history, dialogs, files, menus
+  ---
+  duration_ms: 2969.004334
+  type: 'suite'
+  ...
+# Subtest: connection control
+    # Subtest: disconnect stays detached until reconnect, which restores the page
+    ok 1 - disconnect stays detached until reconnect, which restores the page
+      ---
+      duration_ms: 139.768125
+      type: 'test'
+      ...
+    1..1
+ok 15 - connection control
+  ---
+  duration_ms: 139.837125
+  type: 'suite'
+  ...
+# Subtest: learning pipeline
+    # Subtest: demonstration with a corrected recognition → proposed → verified autonomously → approved
+    ok 1 - demonstration with a corrected recognition → proposed → verified autonomously → approved
+      ---
+      duration_ms: 10818.6565
+      type: 'test'
+      ...
+    # Subtest: after a complete restart the learned skill is reused without another demonstration
+    ok 2 - after a complete restart the learned skill is reused without another demonstration
+      ---
+      duration_ms: 6263.259334
+      type: 'test'
+      ...
+    # Subtest: a layout change invalidates the skill; edit, re-verify, rollback
+    ok 3 - a layout change invalidates the skill; edit, re-verify, rollback
+      ---
+      duration_ms: 12378.681084
+      type: 'test'
+      ...
+    1..3
+ok 16 - learning pipeline
+  ---
+  duration_ms: 29464.019625
+  type: 'suite'
+  ...
+# Subtest: safety and approvals
+    # Subtest: credentials, sign-in pages, tests and answers are never learned
+    ok 1 - credentials, sign-in pages, tests and answers are never learned
+      ---
+      duration_ms: 1262.499041
+      type: 'test'
+      ...
+    # Subtest: a learned irreversible step still requires approval when executed
+    ok 2 - a learned irreversible step still requires approval when executed
+      ---
+      duration_ms: 1185.79325
+      type: 'test'
+      ...
+    # Subtest: confidence decays without recent success
+    ok 3 - confidence decays without recent success
+      ---
+      duration_ms: 0.507708
+      type: 'test'
+      ...
+    1..3
+ok 17 - safety and approvals
+  ---
+  duration_ms: 2449.033416
+  type: 'suite'
+  ...
+# Subtest: verified skill execution (course lab)
+    # Subtest: a skill learns its pre/postconditions from verified executions
+    ok 1 - a skill learns its pre/postconditions from verified executions
+      ---
+      duration_ms: 3551.184334
+      type: 'test'
+      ...
+    # Subtest: incident replay: where the selector matches "Log out", the skill refuses and nothing is clicked
+    ok 2 - incident replay: where the selector matches "Log out", the skill refuses and nothing is clicked
+      ---
+      duration_ms: 1930.390125
+      type: 'test'
+      ...
+    # Subtest: readiness and recovery: from a lecture, back to its chapter (late navigation), then on to the next chapter
+    ok 3 - readiness and recovery: from a lecture, back to its chapter (late navigation), then on to the next chapter
+      ---
+      duration_ms: 7896.60575
+      type: 'test'
+      ...
+    # Subtest: graded assessments stay outside autonomous execution
+    ok 4 - graded assessments stay outside autonomous execution
+      ---
+      duration_ms: 1282.2805
+      type: 'test'
+      ...
+    # Subtest: an unexpected transition suspends the skill; re-verification restores it
+    ok 5 - an unexpected transition suspends the skill; re-verification restores it
+      ---
+      duration_ms: 3817.401791
+      type: 'test'
+      ...
+    # Subtest: a reach-only step (no inspected element) is verified under page-type conditions
+    ok 6 - a reach-only step (no inspected element) is verified under page-type conditions
+      ---
+      duration_ms: 1024.307375
+      type: 'test'
+      ...
+    # Subtest: skills approved before conditions existed are suspended until re-verified; their history is kept
+    ok 7 - skills approved before conditions existed are suspended until re-verified; their history is kept
+      ---
+      duration_ms: 2012.77225
+      type: 'test'
+      ...
+    1..7
+ok 18 - verified skill execution (course lab)
+  ---
+  duration_ms: 21515.469667
+  type: 'suite'
+  ...
+# Subtest: action lifecycle
+    # Subtest: a reaction 2.5 s after the click is verified, with its reaction time
+    ok 1 - a reaction 2.5 s after the click is verified, with its reaction time
+      ---
+      duration_ms: 3064.306209
+      type: 'test'
+      ...
+    # Subtest: a reaction after 6 s is "unknown" (never failed), and settling later verifies it without clicking again
+    ok 2 - a reaction after 6 s is "unknown" (never failed), and settling later verifies it without clicking again
+      ---
+      duration_ms: 6431.117
+      type: 'test'
+      ...
+    # Subtest: a selection that changes only a class, or only a hidden radio under a deep label, is verified
+    ok 3 - a selection that changes only a class, or only a hidden radio under a deep label, is verified
+      ---
+      duration_ms: 933.017208
+      type: 'test'
+      ...
+    # Subtest: a control hidden at first and shown 1.5 s later is waited for, not reported blocked
+    ok 4 - a control hidden at first and shown 1.5 s later is waited for, not reported blocked
+      ---
+      duration_ms: 2295.575833
+      type: 'test'
+      ...
+    # Subtest: a target re-rendered every 200 ms is clicked exactly once
+    ok 5 - a target re-rendered every 200 ms is clicked exactly once
+      ---
+      duration_ms: 3260.10025
+      type: 'test'
+      ...
+    1..5
+ok 19 - action lifecycle
+  ---
+  duration_ms: 15989.793625
+  type: 'suite'
+  ...
+# Subtest: editor preservation, clearing and integrity
+    # Subtest: existing content is preserved unless replacement is authorized; the previous content is returned
+    ok 1 - existing content is preserved unless replacement is authorized; the previous content is returned
+      ---
+      duration_ms: 478.891458
+      type: 'test'
+      ...
+    # Subtest: clearing is verified even when the page swallows select-all
+    ok 2 - clearing is verified even when the page swallows select-all
+      ---
+      duration_ms: 471.379458
+      type: 'test'
+      ...
+    # Subtest: an editor that reverts itself after entry is reported, not claimed verified
+    ok 3 - an editor that reverts itself after entry is reported, not claimed verified
+      ---
+      duration_ms: 450.531709
+      type: 'test'
+      ...
+    1..3
+ok 20 - editor preservation, clearing and integrity
+  ---
+  duration_ms: 1401.087167
+  type: 'suite'
+  ...
+# Subtest: interrupted operations
+    # Subtest: a request dropped mid-action and retried with the same key acts once
+    ok 1 - a request dropped mid-action and retried with the same key acts once
+      ---
+      duration_ms: 2933.687834
+      type: 'test'
+      ...
+    1..1
+ok 21 - interrupted operations
+  ---
+  duration_ms: 2933.770542
+  type: 'suite'
+  ...
+# Subtest: fill on a rich code editor
+    # Subtest: a covered editor input is written through the verified editor writer; existing code needs replace
+    ok 1 - a covered editor input is written through the verified editor writer; existing code needs replace
+      ---
+      duration_ms: 1004.660834
+      type: 'test'
+      ...
+    1..1
+ok 22 - fill on a rich code editor
+  ---
+  duration_ms: 1004.725792
+  type: 'suite'
+  ...
+# Subtest: scroll-only reactions
+    # Subtest: a button whose only effect is scrolling the page is verified, not left unknown
+    ok 1 - a button whose only effect is scrolling the page is verified, not left unknown
+      ---
+      duration_ms: 760.72975
+      type: 'test'
+      ...
+    1..1
+ok 23 - scroll-only reactions
+  ---
+  duration_ms: 760.810583
+  type: 'suite'
+  ...
+# Subtest: exercise scoping with fill-in-the-blank blocks
+    # Subtest: a blank is filled through its section marker and Run is scoped to its own exercise
+    ok 1 - a blank is filled through its section marker and Run is scoped to its own exercise
+      ---
+      duration_ms: 901.960916
+      type: 'test'
+      ...
+    1..1
+ok 24 - exercise scoping with fill-in-the-blank blocks
+  ---
+  duration_ms: 902.198875
+  type: 'suite'
+  ...
+# Subtest: toggles verified on the element that was acted on
+    # Subtest: a :not(:checked) target is verified on the ticked box, not on the next match
+    ok 1 - a :not(:checked) target is verified on the ticked box, not on the next match
+      ---
+      duration_ms: 10183.00875
+      type: 'test'
+      ...
+    1..1
+ok 25 - toggles verified on the element that was acted on
+  ---
+  duration_ms: 10183.2585
+  type: 'suite'
+  ...
+# Subtest: choices drawn through their labels
+    # Subtest: 0x0 radio inputs with visible labels are observed as radio controls named by their labels
+    ok 1 - 0x0 radio inputs with visible labels are observed as radio controls named by their labels
+      ---
+      duration_ms: 20.874667
+      type: 'test'
+      ...
+    1..1
+ok 26 - choices drawn through their labels
+  ---
+  duration_ms: 21.019333
+  type: 'suite'
+  ...
+# Subtest: enabled-only targets
+    # Subtest: an option named like an answered question's option resolves to the open question
+    ok 1 - an option named like an answered question's option resolves to the open question
+      ---
+      duration_ms: 3098.146
+      type: 'test'
+      ...
+    1..1
+ok 27 - enabled-only targets
+  ---
+  duration_ms: 3098.290459
+  type: 'suite'
+  ...
+# Subtest: assessment pages are recognised and summarised without acting
+    # Subtest: review entry, previous result, and a lecture that only talks about a quiz
+    ok 1 - review entry, previous result, and a lecture that only talks about a quiz
+      ---
+      duration_ms: 57.605458
+      type: 'test'
+      ...
+    1..1
+ok 28 - assessment pages are recognised and summarised without acting
+  ---
+  duration_ms: 57.696583
+  type: 'suite'
+  ...
+# Subtest: a page read interrupted by a navigation is retried
+ok 29 - a page read interrupted by a navigation is retried
+  ---
+  duration_ms: 0.733042
+  type: 'test'
+  ...
+# Subtest: a real failure surfaces at once instead of being retried
+ok 30 - a real failure surfaces at once instead of being retried
+  ---
+  duration_ms: 0.178334
+  type: 'test'
+  ...
+# Subtest: adaptive navigation engine
+    # Subtest: inspection finds the container that owns the content, sticky/fixed elements, overlays and iframes
+    ok 1 - inspection finds the container that owns the content, sticky/fixed elements, overlays and iframes
+      ---
+      duration_ms: 259.050667
+      type: 'test'
+      ...
+    # Subtest: normal document scrolling reaches and clicks a target at the end
+    ok 2 - normal document scrolling reaches and clicks a target at the end
+      ---
+      duration_ms: 819.928791
+      type: 'test'
+      ...
+    # Subtest: nested container: scrolls the inner panel (not the document) and loads content until the target mounts
+    ok 3 - nested container: scrolls the inner panel (not the document) and loads content until the target mounts
+      ---
+      duration_ms: 2661.064167
+      type: 'test'
+      ...
+    # Subtest: scroll boundary: reports not_found within a bounded number of steps
+    ok 4 - scroll boundary: reports not_found within a bounded number of steps
+      ---
+      duration_ms: 1485.850916
+      type: 'test'
+      ...
+    # Subtest: three consecutive failed wheel scrolls are diagnosed and a different method reaches the target
+    ok 5 - three consecutive failed wheel scrolls are diagnosed and a different method reaches the target
+      ---
+      duration_ms: 2516.469917
+      type: 'test'
+      ...
+    # Subtest: sticky header and fixed banner: an obscured target is cleared before a real click
+    ok 6 - sticky header and fixed banner: an obscured target is cleared before a real click
+      ---
+      duration_ms: 757.638708
+      type: 'test'
+      ...
+    # Subtest: modal overlay: dismissed with the privacy-preserving choice, never "Accept all"
+    ok 7 - modal overlay: dismissed with the privacy-preserving choice, never "Accept all"
+      ---
+      duration_ms: 1019.458167
+      type: 'test'
+      ...
+    # Subtest: hidden targets: opens a closed <details> and an aria-controlled panel first
+    ok 8 - hidden targets: opens a closed <details> and an aria-controlled panel first
+      ---
+      duration_ms: 7548.278542
+      type: 'test'
+      ...
+    # Subtest: virtualised list: row 734 only exists after scrolling to it
+    ok 9 - virtualised list: row 734 only exists after scrolling to it
+      ---
+      duration_ms: 16791.995709
+      type: 'test'
+      ...
+    # Subtest: same-origin iframe: reaches and clicks a control inside the frame
+    ok 10 - same-origin iframe: reaches and clicks a control inside the frame
+      ---
+      duration_ms: 809.831791
+      type: 'test'
+      ...
+    # Subtest: alternative interaction methods: hidden checkbox via its label, custom dropdown, tabs, disabled control
+    ok 11 - alternative interaction methods: hidden checkbox via its label, custom dropdown, tabs, disabled control
+      ---
+      duration_ms: 4390.559292
+      type: 'test'
+      ...
+    # Subtest: advance: moves question → question → completion screen → next chapter, verifying each transition
+    ok 12 - advance: moves question → question → completion screen → next chapter, verifying each transition
+      ---
+      duration_ms: 10238.552459
+      type: 'test'
+      ...
+    # Subtest: a pattern-only target is accepted and reaches the matching control
+    ok 13 - a pattern-only target is accepted and reaches the matching control
+      ---
+      duration_ms: 318.147833
+      type: 'test'
+      ...
+    # Subtest: a blank tab is reported at once instead of waiting for content
+    ok 14 - a blank tab is reported at once instead of waiting for content
+      ---
+      duration_ms: 72.418583
+      type: 'test'
+      ...
+    # Subtest: advance skips a disabled Next and takes the enabled route
+    ok 15 - advance skips a disabled Next and takes the enabled route
+      ---
+      duration_ms: 504.223375
+      type: 'test'
+      ...
+    # Subtest: advance searches past disabled Next buttons for a forward control that mounts later
+    ok 16 - advance searches past disabled Next buttons for a forward control that mounts later
+      ---
+      duration_ms: 1476.621375
+      type: 'test'
+      ...
+    # Subtest: advance takes "go to the review", never "back" or a test
+    ok 17 - advance takes "go to the review", never "back" or a test
+      ---
+      duration_ms: 486.092708
+      type: 'test'
+      ...
+    # Subtest: advance never restarts or starts anything (live: "ابدأ من البداية" on a review)
+    ok 18 - advance never restarts or starts anything (live: "ابدأ من البداية" on a review)
+      ---
+      duration_ms: 7066.342708
+      type: 'test'
+      ...
+    # Subtest: Arabic labels must match as a whole: only "الانتقال إلى الدرس التالي" is forward
+    ok 19 - Arabic labels must match as a whole: only "الانتقال إلى الدرس التالي" is forward
+      ---
+      duration_ms: 483.720667
+      type: 'test'
+      ...
+    # Subtest: advance never starts a graded test
+    ok 20 - advance never starts a graded test
+      ---
+      duration_ms: 7098.7365
+      type: 'test'
+      ...
+    # Subtest: irreversible targets still need approval
+    ok 21 - irreversible targets still need approval
+      ---
+      duration_ms: 29.398459
+      type: 'test'
+      ...
+    1..21
+ok 31 - adaptive navigation engine
+  ---
+  duration_ms: 66841.013292
+  type: 'suite'
+  ...
+# Subtest: grounded proposal does not click; intended destination verifies exactly; replay cannot act twice
+ok 32 - grounded proposal does not click; intended destination verifies exactly; replay cannot act twice
+  ---
+  duration_ms: 320.52725
+  type: 'test'
+  ...
+# Subtest: a DOM change is not success unless intended visible feedback appears
+ok 33 - a DOM change is not success unless intended visible feedback appears
+  ---
+  duration_ms: 94.691
+  type: 'test'
+  ...
+# Subtest: delayed or missing feedback is unknown, not failure; token consumed without automatic retry
+ok 34 - delayed or missing feedback is unknown, not failure; token consumed without automatic retry
+  ---
+  duration_ms: 203.252583
+  type: 'test'
+  ...
+# Subtest: wrong destination is an unexpected transition, never verified
+ok 35 - wrong destination is an unexpected transition, never verified
+  ---
+  duration_ms: 201.641667
+  type: 'test'
+  ...
+# Subtest: changed link destination invalidates a proposal before click
+ok 36 - changed link destination invalidates a proposal before click
+  ---
+  duration_ms: 47.603875
+  type: 'test'
+  ...
+# Subtest: rerender during inference invalidates advice
+ok 37 - rerender during inference invalidates advice
+  ---
+  duration_ms: 30.300458
+  type: 'test'
+  ...
+# Subtest: multiple candidates remain ambiguous; arbitrary model refs rejected
+ok 38 - multiple candidates remain ambiguous; arbitrary model refs rejected
+  ---
+  duration_ms: 23.785083
+  type: 'test'
+  ...
+# Subtest: no action without a new intended postcondition
+ok 39 - no action without a new intended postcondition
+  ---
+  duration_ms: 34.35575
+  type: 'test'
+  ...
+# Subtest: disabled by default, invalid budgets and emergency stop enforced
+ok 40 - disabled by default, invalid budgets and emergency stop enforced
+  ---
+  duration_ms: 4.446709
+  type: 'test'
+  ...
+# Subtest: assessment and sign-in contexts excluded
+ok 41 - assessment and sign-in contexts excluded
+  ---
+  duration_ms: 42.377208
+  type: 'test'
+  ...
+# Subtest: mirror escapes hostile markup and never contains control values or live hrefs
+ok 42 - mirror escapes hostile markup and never contains control values or live hrefs
+  ---
+  duration_ms: 3.8565
+  type: 'test'
+  ...
+# Subtest: HTTP adapter is lease protected; status available only to its controller
+ok 43 - HTTP adapter is lease protected; status available only to its controller
+  ---
+  duration_ms: 14.243708
+  type: 'test'
+  ...
+# Subtest: worker deadline cancels a pre-aborted inference without touching live browser
+ok 44 - worker deadline cancels a pre-aborted inference without touching live browser
+  ---
+  duration_ms: 3.855833
+  type: 'test'
+  ...
+# Subtest: cancellation while queued prevents a later surprise action
+ok 45 - cancellation while queued prevents a later surprise action
+  ---
+  duration_ms: 26.834833
+  type: 'test'
+  ...
+# Subtest: cancelling an in-progress suggestion reaches the selector and never clicks
+ok 46 - cancelling an in-progress suggestion reaches the selector and never clicks
+  ---
+  duration_ms: 15.947291
+  type: 'test'
+  ...
+1..46
+# tests 138
+# suites 27
+# pass 138
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 264846.689958
