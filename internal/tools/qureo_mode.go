@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -266,6 +267,10 @@ func registerQureoMode(r *Registry, d Deps) {
 						ex.Examples = qureo.ExamplesFromText(t)
 					}
 				}
+				// An example that repeats one line a different number of times than the statement says is not this
+				// task's expected output (live: the panel showed the lesson's range(20) result for a "100 times" task,
+				// and local validation rejected the correct program because of it).
+				ex.Examples = dropConflictingRepeats(ex.Statement, ex.Examples)
 				// An exercise without its execution control is only half-rendered: the control mounts with the widget.
 				complete := ex.IsExercise && (ex.RunControl != nil || len(ex.Choices) > 0) && qureo.StatementReady(ex)
 				if complete || time.Now().After(deadline) {
@@ -1500,4 +1505,35 @@ func sameProgram(a, b string) bool {
 		return strings.TrimSpace(strings.Join(lines, "\n"))
 	}
 	return norm(a) != "" && norm(a) == norm(b)
+}
+
+var repeatCountRe = regexp.MustCompile(`(?i)(\d+)\s*(?:مرة|مرات|times|回)`)
+
+// dropConflictingRepeats removes examples whose output is a single line repeated k times when the statement asks for a
+// different number of repetitions.
+func dropConflictingRepeats(statement string, examples []qureo.Example) []qureo.Example {
+	m := repeatCountRe.FindStringSubmatch(statement)
+	if m == nil || len(examples) == 0 {
+		return examples
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return examples
+	}
+	var kept []qureo.Example
+	for _, e := range examples {
+		lines := strings.Split(strings.TrimSpace(e.Output), "\n")
+		same := len(lines) > 1
+		for _, l := range lines {
+			if strings.TrimSpace(l) != strings.TrimSpace(lines[0]) {
+				same = false
+				break
+			}
+		}
+		if same && len(lines) != n {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
 }

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/apex-agent/apex/internal/qureo"
@@ -152,5 +153,19 @@ func TestChooseEditorTakesTheNewestWhenAllAreLocked(t *testing.T) {
 	}
 	if !sameProgram("print(\"warm\")  \r\nprint(\"warm\")", "print(\"warm\")\nprint(\"warm\")\n") || sameProgram("", "") {
 		t.Fatal("sameProgram")
+	}
+}
+
+func TestAnExampleThatContradictsTheRepeatCountIsDropped(t *testing.T) {
+	twenty := strings.TrimSuffix(strings.Repeat("She sells seashells\n", 20), "\n")
+	got := dropConflictingRepeats("(1) اطبع \"She sells seashells\" على الشاشة 100 مرة.", []qureo.Example{{Output: twenty}})
+	if len(got) != 0 {
+		t.Fatalf("kept %d", len(got))
+	}
+	if len(dropConflictingRepeats("اطبع 20 مرة", []qureo.Example{{Output: twenty}})) != 1 {
+		t.Fatal("a matching count is kept")
+	}
+	if len(dropConflictingRepeats("print it", []qureo.Example{{Output: twenty}})) != 1 {
+		t.Fatal("no count in the statement: kept")
 	}
 }
