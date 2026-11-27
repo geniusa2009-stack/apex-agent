@@ -108,7 +108,7 @@ func ClassifyControl(name string) string {
 		return "run"
 	case checkRe.MatchString(n):
 		return "check"
-	case submitRe.MatchString(n):
+	case submitRe.MatchString(n) || n == "إجابة" || n == "اجابة":
 		return "submit"
 	}
 	return ""
@@ -214,7 +214,7 @@ func ParseExercise(page map[string]any, editor map[string]any, editorText, hint 
 		if ex.RunControl != nil {
 			ex.Reason += " and " + ex.RunControl.Kind + " control " + strconv.Quote(ex.RunControl.Name)
 		}
-	case hasChoices && (exerciseWords.MatchString(text) || quizWords.MatchString(ex.Statement)):
+	case hasChoices && (exerciseWords.MatchString(text) || quizWords.MatchString(ex.Statement) || NumberedQuestionQuestion(ex.Statement)):
 		ex.IsExercise = true
 		ex.ExerciseType = "multiple_choice"
 		ex.Reason = "visible multiple-choice options (" + strconv.Itoa(len(ex.Choices)) + ") and an exercise statement"
@@ -435,7 +435,7 @@ var (
 	// successRe is accepted from the page's own success/status indicators; strongSuccess also from plain new
 	// text lines (short, not questions), so an instruction such as "check that the output is correct" is not a verdict.
 	successRe     = regexp.MustCompile(`(?i)\b(correct|accepted|all (the )?tests? passed|tests? passed|passed all|success(ful)?|well done|great job|congratulations|cleared|stage clear|solved|perfect)\b|正解|クリア|成功|合格|よくできました|صحيح|ممتاز|أحسنت|نجح|نجحت|✅|✔|🎉`)
-	strongSuccess = regexp.MustCompile(`(?i)\b(all (the )?tests? passed|passed all tests|accepted|congratulations|well done|great job|stage clear)\b|^\W*correct\W*$|\bcorrect!|that'?s correct|正解|クリア|合格|よくできました|إجابة صحيحة|أحسنت|✅|🎉`)
+	strongSuccess = regexp.MustCompile(`(?i)\b(all (the )?tests? passed|passed all tests|accepted|congratulations|well done|great job|stage clear)\b|^\W*correct\W*$|\bcorrect!|that'?s correct|正解|クリア|合格|よくできました|إجابة صحيحة|أحسنت|✅|🎉|^[\s\p{P}\p{S}]*صحيح[\s\p{P}\p{S}]*$`)
 	failureRe     = regexp.MustCompile(`(?i)\b(wrong|incorrect|not correct|failed|failure|fail|error|exception|traceback|syntaxerror|timed? ?out|time limit|expected\b.{0,80}\b(got|but|actual|received))\b|不正解|エラー|失敗|間違|خطأ|خاطئ|خاطئة|فشل|غلط|❌|✗|✘`)
 	zeroFail      = regexp.MustCompile(`(?i)\b0\s+(failed|failures?|errors?)\b|\bno (errors?|failures?)\b|エラーなし|لا توجد أخطاء`)
 	notOK         = regexp.MustCompile(`(?i)\bnot (correct|accepted|passed)\b|\bincorrect\b`)
@@ -462,6 +462,24 @@ func Classify(ev RunEvidence) Verdict {
 	}
 	fb := append(append([]string{}, ev.NewErrors...), ev.NewLines...)
 	v.Feedback = truncate(strings.Join(dedupe(fb), "\n"), 3000)
+	// Review explanations discuss every option, including incorrect distractors.
+	// Only the standalone result immediately following the numbered explanation
+	// heading is scoped to this attempt; explicit error indicators still win.
+	if len(ev.NewErrors) == 0 {
+		for i, line := range ev.NewLines {
+			if regexp.MustCompile(`^السؤال\s*[0-9٠-٩]+\s*شرح$`).MatchString(strings.TrimSpace(line)) && i+1 < len(ev.NewLines) {
+				result := strings.TrimSpace(ev.NewLines[i+1])
+				if result == "صحيح" || result == "صحيح！" {
+					v.Verdict, v.Matched = "success", []string{result}
+					return v
+				}
+				if result == "غير صحيح" || result == "خطأ" || result == "غير صحيح！" {
+					v.Verdict, v.Matched = "failure", []string{result}
+					return v
+				}
+			}
+		}
+	}
 	var fails, succ []string
 	for _, l := range all {
 		clean := zeroFail.ReplaceAllString(l, "")

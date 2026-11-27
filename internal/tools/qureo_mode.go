@@ -463,7 +463,7 @@ func registerQureoMode(r *Registry, d Deps) {
 			code, lang := strArg(c.Args, "code"), strArg(c.Args, "language")
 			ex := mapArg(c.Args, "exercise")
 			if strArg(c.Args, "kind") == "choice" {
-				out := map[string]any{"kind": "choice", "ok": true, "tested": false, "ast_ok": nil}
+				out := map[string]any{"kind": "choice", "ok": true, "tested": false, "ast_ok": nil, "code_hash": selectionHash(code)}
 				known := false
 				if choices, ok := ex["choices"].([]any); ok {
 					for _, ch := range choices {
@@ -714,12 +714,16 @@ func registerQureoMode(r *Registry, d Deps) {
 			ctl := mapArg(c.Args, "control")
 			timeout := time.Duration(numArg(c.Args, "timeout_s", qureoResultTimeout().Seconds()) * float64(time.Second))
 			// A multiple-choice selection can already be the answer: never press the control twice.
-			alreadySubmitted := kind == "choice" && (ctl == nil || ctl["kind"] == "submit")
+			alreadySubmitted := kind == "choice" && ctl == nil
 			ev := qureo.RunEvidence{}
 			if kind == "choice" {
 				if b, err := json.Marshal(fill["evidence"]); err == nil {
 					_ = json.Unmarshal(b, &ev)
 				}
+			}
+			if kind == "choice" && ctl != nil && ctl["kind"] == "submit" {
+				v := qureo.Classify(ev)
+				alreadySubmitted = ev.Navigated || v.Verdict == "success" || v.Verdict == "failure"
 			}
 			clicks := false
 			waitStart := time.Now()
@@ -869,7 +873,7 @@ func registerQureoMode(r *Registry, d Deps) {
 					}
 				}
 				v := classifyRun(ev)
-				return map[string]any{"clicked": clicks, "control": ctl, "click": map[string]any{"verification": clicked["verification"], "locator": clicked["locator"]},
+				return map[string]any{"clicked": clicks, "selected": kind == "choice", "control": ctl, "click": map[string]any{"verification": clicked["verification"], "locator": clicked["locator"]},
 					"code_hash": hash, "evidence": asMap(ev), "preliminary_verdict": v.Verdict, "timed_out": ev.Empty(),
 					"result_stable": !ev.Empty(), "saw_loading": sawLoading, "polls": polls, "wait_ms": time.Since(waitStart).Milliseconds(),
 					"url_before": before.URL, "baseline_success": before.Success}, nil
@@ -1049,6 +1053,11 @@ func registerQureoMode(r *Registry, d Deps) {
 				exerciseType = map[bool]string{true: "multiple_choice", false: "code"}[strArg(c.Args, "kind") == "choice"]
 			}
 			statement, _ := ex["statement"].(string)
+			if assessmentAnswerContext(fmt.Sprint(ex["url"]), statement) {
+				out["recorded"], out["memory_saved"] = false, false
+				out["reason"] = "assessment answers are excluded from reusable memory and knowledge-engine recording"
+				return out, nil
+			}
 			prov := mapArg(c.Args, "provider")
 			verification := map[string]string{"SOLVED": "verified", "FAILED": "rejected"}[status]
 			if d.Qureo != nil && d.Qureo.Configured() {
