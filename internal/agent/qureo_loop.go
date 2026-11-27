@@ -189,7 +189,7 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 		// A test page looks like an exercise page — it even has an editor — but its questions are answered as an
 		// assessment, never as ordinary exercises, or the two would fight over the same screen. A numbered question on
 		// the page settles it without racing the render.
-		if qureo.PageIsAssessment(fmt.Sprint(pg["text"])) || a.qureoInAssessment(ctx, s) {
+		if qureo.PageIsAssessment(fmt.Sprint(pg["text"])) || a.qureoInAssessment(ctx, s) || (s.Limits.TestAccount && qureo.AssessmentNextReason(controlNames(pg)) != "") {
 			if a.qureoTakeAssessment(ctx, s) {
 				continue
 			}
