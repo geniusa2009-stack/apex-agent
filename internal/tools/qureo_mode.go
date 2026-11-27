@@ -949,9 +949,22 @@ func registerQureoMode(r *Registry, d Deps) {
 					_ = want
 				}
 			}
+			// QUREO locks an exercise once it accepts a run (a rejected run, "let's review the code", leaves it
+			// editable): a lock that appears right after this exact, verified entry and run is the platform's acceptance.
+			if v.Verdict == "unknown" && consistent && len(gaps) == 0 && kind != "choice" && d.Browser != nil && run["clicked"] == true {
+				if idx := editorIndex(fill); idx >= 0 {
+					if sec, ed, err := readSection(ctx, d.Browser, session, int(idx)); err == nil && sectionLocked(sec, ed) {
+						v.Verdict = "success"
+						v.Matched = []string{"the platform locked the exercise after this run (accepted)"}
+					}
+				}
+			}
 			verifiedBy := "platform_verdict"
 			if v.Verdict == "success" && len(v.Matched) > 0 && strings.Contains(v.Matched[0], "expected result") {
 				verifiedBy = "platform_output_matches_expected"
+			}
+			if v.Verdict == "success" && len(v.Matched) > 0 && strings.Contains(v.Matched[0], "locked the exercise") {
+				verifiedBy = "platform_locked_after_run"
 			}
 			if v.Verdict == "unknown" || v.Verdict == "none" {
 				verifiedBy = ""
@@ -1438,4 +1451,22 @@ func classifyRun(ev qureo.RunEvidence) qureo.Verdict {
 		}
 	}
 	return v
+}
+
+// sectionLocked reports whether an exercise section no longer accepts input: its editor is read-only, or every one
+// of its blanks is disabled.
+func sectionLocked(sec, ed map[string]any) bool {
+	if ed != nil && ed["locked"] == true {
+		return true
+	}
+	blanks := asSlice(sec["blanks"])
+	if len(blanks) == 0 {
+		return false
+	}
+	for _, raw := range blanks {
+		if b, _ := raw.(map[string]any); b == nil || b["disabled"] != true {
+			return false
+		}
+	}
+	return true
 }

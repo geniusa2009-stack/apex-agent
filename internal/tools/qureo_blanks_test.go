@@ -112,3 +112,31 @@ func TestReviewTheCodeIsAPlatformFailure(t *testing.T) {
 		t.Fatalf("an accepted run (retry offered afterwards) is not a failure: %+v", ok)
 	}
 }
+
+// Live case ("Save 30%"): the platform printed only an explanation and locked the exercise; APEX said ATTEMPTED.
+func TestVerifyAcceptsTheExerciseLockAfterThisRun(t *testing.T) {
+	code := "age = 15\nif age <= 12 or age >= 65:\n    print(\"Save 30%\")"
+	hash := qureo.CodeHash(code)
+	fb := newFakeBrowser(t)
+	fb.sections = []map[string]any{{"found": true, "url": "u", "title": "t", "text": "", "controls": []any{},
+		"editor": map[string]any{"index": 0.0, "type": "ace", "text": code, "locked": true}}}
+	r := qureoRegistry(t, fb, nil)
+	out, err := r.Execute(context.Background(), "qureo.verify", &Call{Args: map[string]any{"code": code, "kind": "code",
+		"fill":     map[string]any{"verified": true, "code_hash": hash, "editor": map[string]any{"index": 0.0, "type": "ace"}},
+		"run":      map[string]any{"clicked": true, "code_hash": hash, "evidence": map[string]any{"new_lines": []any{"بما أن المتغير age يساوي 15، فلن تتم طباعة \"Save 30%\"."}}},
+		"exercise": map[string]any{"statement": "x"}}})
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if out["status"] != "SOLVED" || out["verified_by"] != "platform_locked_after_run" {
+		t.Fatalf("verify = %+v", out)
+	}
+	// an editable exercise after the run stays unverified
+	fb.sections = []map[string]any{{"found": true, "editor": map[string]any{"index": 0.0, "type": "ace", "locked": false}}}
+	out, _ = r.Execute(context.Background(), "qureo.verify", &Call{Args: map[string]any{"code": code, "kind": "code",
+		"fill": map[string]any{"verified": true, "code_hash": hash, "editor": map[string]any{"index": 0.0, "type": "ace"}},
+		"run":  map[string]any{"clicked": true, "code_hash": hash, "evidence": map[string]any{"new_lines": []any{"..."}}}, "exercise": map[string]any{"statement": "x"}}})
+	if out["status"] == "SOLVED" {
+		t.Fatalf("an exercise still open after the run is not accepted: %+v", out)
+	}
+}

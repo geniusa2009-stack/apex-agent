@@ -33,6 +33,11 @@ const coursePages: Record<string, () => string> = {
   '/navlab/course/broken': () => page('Not found', `${courseHeader(true)}<p>This lesson does not exist.</p>`),
   '/navlab/course/login': () => page('Sign in', `<main><h1>Sign in</h1><label>Password <input type="password"></label></main>`),
   '/navlab/course/test': () => page('Final test', `<main><h1>Final test</h1></main>`),
+  // A scored chapter review (entry) and the result page of a previous attempt, laid out like the live platform.
+  '/navlab/course/chapter/1/review': () => page('Review', `<main><h2>Review</h2><h2>Mini test with hints</h2><p>Diamonds by the number of correct answers</p><p>Total 5Q</p>
+<ul>${[5, 4, 3, 2, 1].map((n) => `<li>${n}Q</li>`).join('')}</ul><button onclick="hit('start-over')">Start over</button><a href="/navlab/course/chapter/1/review/result">Show the previous attempt's results</a></main>`),
+  '/navlab/course/chapter/1/review/result': () => page('Results', `<main><h2>Review</h2><h2>Results</h2><p>PERFECT</p><p>5Q / 5Q</p>
+${[1, 2, 3, 4, 5].map((n) => `<div>${n} <button onclick="hit('explain-${n}')">Show explanation</button></div>`).join('')}<a href="/navlab/course/chapter/2">Go to the next chapter</a></main>`),
 };
 for (let n = 1; n <= CHAPTERS.length; n++) {
   coursePages[`/navlab/course/chapter/${n}`] = () => chapterPage(n)().replace('__EXPIRED__', navState.variant === 'expired' ? 'true' : 'false');

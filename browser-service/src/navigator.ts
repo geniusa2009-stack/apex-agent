@@ -30,7 +30,11 @@ export type Inspection = {
   iframes: { src: string; box: Box; same_origin: boolean }[];
   virtualized: { container: number; rendered: number; declared: number }[];
   loading: boolean; focused: string; nodes: number; text_len: number;
+  assessment?: AssessmentInfo;
 };
+/** What an assessment (review/test) page is: its structure and recorded state, read without acting on it. */
+export type AssessmentInfo = { kind: 'entry' | 'result' | 'in_progress'; questions: number | null; score: string | null; rating: string | null; scored: boolean;
+  controls: { name: string; role: string; purpose: 'start' | 'retake' | 'results' | 'explanation' | 'next_chapter' | 'home' | 'navigate' | 'other' }[] };
 
 export type Attempt = {
   step: number; phase: string; strategy: string; container?: string; detail: string;
@@ -193,13 +197,47 @@ export async function inspect(page: Page): Promise<Inspection> {
   const password = await page.locator('input[type=password]').filter({ visible: true }).count().catch(() => 0);
   const options = await page.locator('input[type=radio],[role=radio],[role=option]').count().catch(() => 0);
   let kind = 'content';
-  if (password > 0 || /\/(login|log-in|signin|sign-in|sign_in|auth)(\/|\?|$)/i.test(new URL(raw.url).pathname + '/')) kind = 'login';
+  const path = new URL(raw.url).pathname;
+  const assessment = await readAssessment(page, path).catch(() => undefined);
+  if (password > 0 || /\/(login|log-in|signin|sign-in|sign_in|auth)(\/|\?|$)/i.test(path + '/')) kind = 'login';
+  else if (assessment) kind = assessment.kind === 'result' ? 'assessment_result' : 'assessment';
   else if (raw.overlays.some((o) => o.modal)) kind = 'dialog';
   else if (editors > 0) kind = 'exercise';
   else if (options > 1) kind = 'question';
   else if (completionRe.test(text)) kind = 'completion';
   else if (raw.loading) kind = 'loading';
-  return { ...raw, page_kind: kind };
+  return { ...raw, page_kind: kind, ...(assessment && kind.startsWith('assessment') ? { assessment } : {}) };
+}
+
+const assessPathRe = /\/(review|test|exam|quiz|assessment)(\/|$)/i;
+const assessHeadingRe = /^(مراجعة|اختبار|امتحان|review|test|exam|quiz|テスト|試験|復習)\b|اختبار صغير|mini[- ]?test/i;
+
+/** Recognise a review/test page by its address or its headings (not by lesson dialogue) and summarise it. */
+async function readAssessment(page: Page, path: string): Promise<AssessmentInfo | undefined> {
+  const r = await page.evaluate(() => {
+    const vis = (e: Element) => e.getClientRects().length > 0;
+    const headings = Array.from(document.querySelectorAll('h1,h2,h3')).filter(vis).map((h) => (h as HTMLElement).innerText.trim()).filter(Boolean);
+    const text = (document.body?.innerText || '').slice(0, 8000);
+    const controls = Array.from(document.querySelectorAll('button,a[href],[role=button]')).filter(vis)
+      .filter((e) => !e.closest('header,[role=banner],nav'))
+      .map((e) => ({ name: ((e as HTMLElement).innerText || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 60), role: e.tagName === 'A' ? 'link' : 'button' }))
+      .filter((c) => c.name);
+    return { headings, text, controls };
+  });
+  const byHeading = r.headings.some((h) => assessHeadingRe.test(h));
+  if (!assessPathRe.test(path) && !byHeading) return undefined;
+  const result = /\/results?(\/|$)/i.test(path) || r.headings.some((h) => /^(النتائج|results?|結果)$/i.test(h));
+  const counts = [...r.text.matchAll(/(\d+)\s*(?:س|Q|問)(?![\p{L}])/gu)].map((m) => Number(m[1]));
+  const score = r.text.match(/(\d+)\s*(?:س|Q|問)?\s*\/\s*(\d+)\s*(?:س|Q|問)?/u);
+  const rating = r.text.match(/\b(PERFECT|CLEAR|GOOD|FAILED)\b/);
+  const purpose = (n: string): AssessmentInfo['controls'][number]['purpose'] =>
+    /من البداية|start over|restart|retake|try again|retry|أعد/i.test(n) ? 'retake' : /^ابدأ|^start|begin/i.test(n) ? 'start' : /نتائج|result/i.test(n) ? 'results'
+      : /الشرح|explanation/i.test(n) ? 'explanation' : /الفصل التالي|next chapter/i.test(n) ? 'next_chapter' : /الصفحة الرئيسية|home/i.test(n) ? 'home'
+      : /التالي|السابق|next|previous|back/i.test(n) ? 'navigate' : 'other';
+  const controls = r.controls.map((c) => ({ ...c, purpose: purpose(c.name) })).slice(0, 30);
+  const inProgress = !result && controls.some((c) => c.purpose === 'navigate') && !controls.some((c) => c.purpose === 'start' || c.purpose === 'retake');
+  return { kind: result ? 'result' : inProgress ? 'in_progress' : 'entry', questions: counts.length ? Math.max(...counts) : score ? Number(score[2]) : null,
+    score: result && score ? `${score[1]}/${score[2]}` : null, rating: result && rating ? rating[1] : null, scored: /صحيحة|correct|score|نقاط|الألماس|diamond/i.test(r.text) || !!score, controls };
 }
 
 // ---------------- DISCOVER ----------------

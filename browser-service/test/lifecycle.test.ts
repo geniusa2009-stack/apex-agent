@@ -210,3 +210,25 @@ describe('enabled-only targets', () => {
     assert.deepEqual(checked.sort(), ['a and b (answered)', 'a or b']);
   });
 });
+
+describe('assessment pages are recognised and summarised without acting', () => {
+  test('review entry, previous result, and a lecture that only talks about a quiz', async () => {
+    await open('/navlab/course/chapter/1/review');
+    let i = (await post('/v1/nav', { op: 'inspect' })).json.inspection;
+    assert.equal(i.page_kind, 'assessment');
+    assert.equal(i.assessment.kind, 'entry');
+    assert.equal(i.assessment.questions, 5);
+    assert.ok(i.assessment.scored);
+    assert.deepEqual(i.assessment.controls.map((c: any) => c.purpose), ['retake', 'results']);
+    await open('/navlab/course/chapter/1/review/result');
+    i = (await post('/v1/nav', { op: 'inspect' })).json.inspection;
+    assert.equal(i.page_kind, 'assessment_result');
+    assert.equal(i.assessment.score, '5/5');
+    assert.equal(i.assessment.rating, 'PERFECT');
+    assert.ok(i.assessment.controls.some((c: any) => c.purpose === 'next_chapter'));
+    await open('/navlab/course/chapter/1/lecture/1');
+    i = (await post('/v1/nav', { op: 'inspect' })).json.inspection;
+    assert.notEqual(i.page_kind, 'assessment');
+    assert.deepEqual((await (await fetch(lab + '/navlab/api/state')).json()).clicks, [], 'inspection never clicks');
+  });
+});
