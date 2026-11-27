@@ -195,7 +195,8 @@ export async function inspect(page: Page): Promise<Inspection> {
   const text = await page.evaluate(() => (document.body?.innerText || '').slice(0, 20000)).catch(() => '');
   const editors = await page.locator('.monaco-editor,.cm-editor,.CodeMirror,.ace_editor,textarea').filter({ visible: true }).count().catch(() => 0);
   const password = await page.locator('input[type=password]').filter({ visible: true }).count().catch(() => 0);
-  const options = await page.locator('input[type=radio],[role=radio],[role=option]').count().catch(() => 0);
+  // Dropdown listbox options are controls, not answer choices. Radios and standalone answer options still classify as questions.
+  const options = await page.locator('input[type=radio],[role=radio],[role=option]').evaluateAll(elements => elements.filter(el => el.matches('input[type=radio],[role=radio]') || !el.closest('[role=listbox],select')).length).catch(() => 0);
   let kind = 'content';
   const path = new URL(raw.url).pathname;
   const assessment = await readAssessment(page, path).catch(() => undefined);

@@ -276,6 +276,10 @@ func hasWord(lc string, words ...string) bool {
 	return ok
 }
 
+// A leading request to create a program remains a generation task when a later clause asks for an explanation.
+// Do not apply this to pasted code, explanation-first requests, or non-programming writing requests.
+var createProgramPrefix = regexp.MustCompile(`(?i)^(?:(?:please|من فضلك)\s+)?(?:(?:اكتب(?:لي)?|اعمل(?:لي|ي)?|أنشئ|انشئ|برمج)(?:\s+لي)?\s+(?:كود|برنامج|دالة|فانكشن|سكربت)|(?:write|create|build|generate)\s+(?:(?:a|an|complete|working|python|go|javascript|typescript)\s+){0,4}(?:program|function|code|script)\b)`)
+
 // Understand classifies a request deterministically. It never calls a model.
 func Understand(text string) *Understanding {
 	u := &Understanding{Lang: DetectLang(text), Method: "deterministic", Query: strings.TrimSpace(text)}
@@ -355,7 +359,15 @@ func Understand(text string) *Understanding {
 		u.Outcome = "continue on the current page until the objective is achieved, with evidence"
 		return u
 	}
+	creatingProgram := u.Code == "" && createProgramPrefix.MatchString(StripDiacritics(strings.TrimSpace(prose)))
 	for _, k := range keywordTable {
+		if creatingProgram && k.intent == IntentCodeExplain {
+			continue // explanation is secondary; the generated code still needs execution and verification
+		}
+		if k.intent == IntentCodeGenerate && creatingProgram {
+			u.Intent, u.Confidence = IntentCodeGenerate, 0.9
+			break
+		}
 		if _, ok := containsAny(lp, k.words); !ok {
 			continue
 		}
