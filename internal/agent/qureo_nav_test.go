@@ -199,3 +199,21 @@ func TestCurrentChapterLessonAvoidsCompletedSidebarAndOtherChapters(t *testing.T
 		t.Fatal("completion markers ignored")
 	}
 }
+
+func TestNextExerciseSkipsLockedExamplesAndPreservesGlobalIndex(t *testing.T) {
+	a := navAgent(t, newNavFake(t, false))
+	s := qureo.NewSession(qureo.DefaultLimits())
+	url := "https://lab.test/lesson"
+	eds := []any{map[string]any{"locked": true}, map[string]any{"locked": false}, map[string]any{"locked": true}, map[string]any{"locked": false}}
+	if idx := a.qureoNextEditableExercise(s, url, eds); idx != 1 {
+		t.Fatalf("selected %d", idx)
+	}
+	s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: 1})
+	if idx := a.qureoNextEditableExercise(s, url, eds); idx != 3 {
+		t.Fatalf("lost global editor index: %d", idx)
+	}
+	s.RecordSolved(qureo.Outcome{URL: url, EditorIndex: 3})
+	if idx := a.qureoNextEditableExercise(s, url, eds); idx != -1 {
+		t.Fatal("attempted completed or read-only content", idx)
+	}
+}

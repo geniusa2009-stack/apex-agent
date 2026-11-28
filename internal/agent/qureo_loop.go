@@ -230,7 +230,7 @@ func (a *Agent) runQureoSession(ctx context.Context, s *qureo.Session, done chan
 			a.qureoFinish(s, qureo.SessionCompleted, "no exercise is visible on this page and no next lesson is reachable")
 			return
 		}
-		idx := a.qureoNextExercise(s, url, len(editors))
+		idx := a.qureoNextEditableExercise(s, url, editors)
 		if idx < 0 {
 			if a.qureoCompleteGate(ctx, s) {
 				continue
@@ -449,7 +449,7 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 	before := fmt.Sprint(pg["url"])
 	// Solving can reveal another lazy exercise before a next-page link exists.
 	// Re-read after preparation, and let the normal solver own the new editor.
-	if editors, _ := pg["editors"].([]any); len(editors) > 0 && a.qureoNextExercise(s, fmt.Sprint(pg["url"]), len(editors)) >= 0 {
+	if editors, _ := pg["editors"].([]any); len(editors) > 0 && a.qureoNextEditableExercise(s, fmt.Sprint(pg["url"]), editors) >= 0 {
 		a.qureoSetStep(s, "A newly revealed exercise is ready on the current page")
 		return true
 	}
@@ -1356,4 +1356,21 @@ func currentChapterLesson(before string, items []any) string {
 		}
 	}
 	return ""
+}
+
+// Read-only examples and completed editors are observable content, not edit targets.
+func (a *Agent) qureoNextEditableExercise(s *qureo.Session, url string, editors []any) int {
+	l := a.qureoLoop
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, raw := range editors {
+		if asAnyMap(raw)["locked"] == true {
+			continue
+		}
+		key := qureo.Key(url, i)
+		if !s.IsCompleted(key) && !s.Exhausted(key) {
+			return i
+		}
+	}
+	return -1
 }

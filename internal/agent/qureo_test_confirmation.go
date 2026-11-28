@@ -125,7 +125,14 @@ func (a *Agent) qureoTestConfirmation(ctx context.Context, s *qureo.Session) boo
 	if err != nil {
 		return false
 	}
-	return a.qureoWaitForNavigation(ctx, s, before)
+	if after, e := observe(); e == nil && testConfirmationCompleted(before, after) {
+		return true
+	}
+	if a.qureoWaitForNavigation(ctx, s, before) {
+		return true
+	}
+	after, e := observe()
+	return e == nil && testConfirmationCompleted(before, after)
 }
 
 // Ground label clicks in one observed hidden input and its associated label.
@@ -145,4 +152,29 @@ func checkboxHasVisibleLabel(desc map[string]any, name string) bool {
 		}
 	}
 	return false
+}
+
+// Acknowledgement can complete in-place and reveal a next-lesson dialog.
+func testConfirmationCompleted(before string, pg map[string]any) bool {
+	if fmt.Sprint(pg["url"]) != before {
+		return false
+	}
+	boxes := 0
+	done := false
+	for _, raw := range asAnySlice(pg["controls"]) {
+		c := asAnyMap(raw)
+		if c["role"] == "checkbox" {
+			boxes++
+			if c["checked"] != true {
+				return false
+			}
+		}
+		if c["role"] == "button" && c["name"] == "فهمت" {
+			return false
+		}
+		if c["role"] == "button" && c["name"] == "تم" && c["disabled"] == true {
+			done = true
+		}
+	}
+	return boxes > 0 && done
 }

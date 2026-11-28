@@ -88,3 +88,27 @@ func TestHiddenCheckboxLabelGrounding(t *testing.T) {
 		t.Fatal("ambiguous input accepted")
 	}
 }
+
+func TestInPlaceChecklistCompletionRequiresAllChecksAndDoneMarker(t *testing.T) {
+	u := "https://me-tp.qureo.education/chapter/12/lecture/2"
+	check := map[string]any{"role": "checkbox", "checked": true}
+	done := map[string]any{"role": "button", "name": "تم", "disabled": true}
+	pg := map[string]any{"url": u, "controls": []any{check, done}}
+	if !testConfirmationCompleted(u, pg) {
+		t.Fatal("in-place completion missed")
+	}
+	check["checked"] = false
+	if testConfirmationCompleted(u, pg) {
+		t.Fatal("unchecked item accepted")
+	}
+	check["checked"] = true
+	done["name"] = "فهمت"
+	if testConfirmationCompleted(u, pg) {
+		t.Fatal("pending button treated as completed")
+	}
+	done["name"] = "تم"
+	pg["url"] = "https://example.org/login"
+	if testConfirmationCompleted(u, pg) {
+		t.Fatal("unexpected page accepted")
+	}
+}
