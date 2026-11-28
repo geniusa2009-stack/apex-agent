@@ -939,6 +939,9 @@ func (a *Agent) qureoSolveOne(ctx context.Context, s *qureo.Session, url string,
 	l.mu.Lock()
 	untouched := s.Retries[key] == 0
 	l.mu.Unlock()
+	if ref, explicit := qureo.ShownProgram(decodeExercise(ex)); explicit {
+		untouched = untouched && qureo.SameProgram(ref, fmt.Sprint(ex["starter_code"]))
+	}
 	if untouched {
 		if shown := qureo.ConsoleShowsExpected(fmt.Sprint(read["section_text"]), qureo.ExpectedOutputs(decodeExercise(ex))); shown != "" {
 			a.qureoMarkAlreadyDone(s, url, idx, ex, shown)
@@ -954,7 +957,11 @@ func (a *Agent) qureoSolveOne(ctx context.Context, s *qureo.Session, url string,
 	case qureo.ActRunAsIs, qureo.ActShowError:
 		return a.qureoRunShownProgram(ctx, s, url, idx, ex, read, policy)
 	case qureo.ActFillBlanks:
-		return a.qureoFillBlanksAndRun(ctx, s, url, idx, ex, read)
+		// A complete visible reference can determine different values per blank.
+		// Use the validated program/editor adapter, never repeat one guessed value.
+		if _, explicit := qureo.ShownProgram(decodeExercise(ex)); !explicit {
+			return a.qureoFillBlanksAndRun(ctx, s, url, idx, ex, read)
+		}
 	}
 
 	var last map[string]any

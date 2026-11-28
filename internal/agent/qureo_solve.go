@@ -53,6 +53,10 @@ func (a *Agent) qureoSolve(ctx context.Context, c *tools.Call) (map[string]any, 
 	}
 	attempt := int(agentNum(c.Args, "attempt", 0))
 
+	if ref, ok := qureo.ShownProgram(ex); ok && givenLines(ex.Statement) == 0 && !tried[candidateHash("code", ref)] {
+		cand := qureo.Candidate{Kind: "code", Code: ref, Language: "python", Strategy: "deterministic:shown-program", Confidence: 0.99, Rule: "shown-program", Explanation: "the instruction explicitly asks to enter the visible reference program; a sample output is not the requested source"}
+		return candidateOut(cand, ex, "visible reference program"), nil
+	}
 	if attempt == 0 {
 		if cand, ok := reuseStored(ex, agentMap(c.Args["curriculum"])); ok && !tried[candidateHash(cand.Kind, candidateText(cand))] {
 			return candidateOut(cand, ex, "stored curriculum evidence"), nil

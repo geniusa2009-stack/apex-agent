@@ -484,6 +484,11 @@ func registerQureoMode(r *Registry, d Deps) {
 				lang, _ = ex["language"].(string)
 			}
 			out := map[string]any{"language": lang, "code_hash": qureo.CodeHash(code)}
+			typed := decodePageExercise(ex)
+			if ref, ok := qureo.ShownProgram(typed); ok && !qureo.SameProgram(ref, code) {
+				out["ok"], out["tested"], out["summary"] = false, false, "candidate does not preserve the explicitly shown reference program"
+				return out, nil
+			}
 			v, err := d.Sandbox.Validate(ctx, lang, code)
 			if err != nil {
 				return nil, err
@@ -497,6 +502,22 @@ func registerQureoMode(r *Registry, d Deps) {
 			}
 			if !planner.IsRunnable(lang) {
 				out["ok"], out["tested"], out["summary"] = true, false, fmt.Sprintf("syntax checked (%s cannot be executed in the sandbox)", lang)
+				return out, nil
+			}
+			if _, ok := qureo.CheckRandomReferenceOutput(typed, code, ""); ok {
+				passed := true
+				var checks []map[string]any
+				for i := 0; i < 3; i++ {
+					res, e := d.Sandbox.Run(ctx, execution.RunRequest{Language: lang, Code: code, TimeoutS: 5})
+					if e != nil {
+						return nil, e
+					}
+					propertyOK, _ := qureo.CheckRandomReferenceOutput(typed, code, res.Stdout)
+					pass := res.OK && propertyOK
+					passed = passed && pass
+					checks = append(checks, map[string]any{"kind": "random-output-properties", "passed": pass, "got": res.Stdout, "exit_code": res.ExitCode})
+				}
+				out["ok"], out["tested"], out["tests"], out["summary"] = passed, true, checks, "source requirements and three sandbox property checks; illustrative random samples are not exact expectations"
 				return out, nil
 			}
 			examples, _ := ex["examples"].([]any)
@@ -1081,6 +1102,15 @@ func registerQureoMode(r *Registry, d Deps) {
 					"feedback": trunc(fmt.Sprint(check["feedback"]), 1000), "fingerprint": fmt.Sprint(check["fingerprint"])})
 				var note error
 				if d.Store != nil {
+					if _, propertySkill := qureo.CheckRandomReferenceOutput(decodePageExercise(ex), code, ""); propertySkill {
+						id, e := d.Store.SaveKnowledge(ctx, "programming-skill: source requirements versus stochastic sample output", "Verified principle: preserve source; validate stochastic properties",
+							"An illustrative result is not a program. Under an explicit copy-program instruction, preserve the visible reference and required starter imports. Validate syntax and required calls. For supported random(), randint() and uniform() calls, compare output count, finite numeric bounds and integer constraints across bounded sandbox runs instead of exact sample equality. Promotion here follows real platform verification. This principle is not an assessment answer or evidence of human mastery.", true, c.TaskID, []memory.Source{{URL: "https://docs.python.org/3.13/library/random.html", Title: "Python random documentation", Official: true}})
+						if e != nil {
+							out["principle_memory_error"] = e.Error()
+						} else {
+							out["learned_principle_id"] = id
+						}
+					}
 					note = d.Store.SaveSolution(ctx, &memory.Solution{Category: "qureo", InputDescription: trunc(statement, 2000), Solution: code,
 						Outcome: "success", Verified: true, Evidence: ev, Provider: fmt.Sprint(prov["provider"]), Model: fmt.Sprint(prov["model"]),
 						Confidence: 1, Reusable: true, TrustLevel: memory.TrustExternal, TaskID: c.TaskID,

@@ -90,3 +90,14 @@ Snapshot: 2026-11-25. Everything listed as working was executed on this machine 
    - The OpenAPI spec lacks the new endpoints.
    - `make bench` after-numbers are in `docs/BENCHMARKS.md`; the baseline is in `docs/BENCHMARKS_BEFORE_PHASE2.md`. Complex-page observation went from 2.9 to 5.75 ms (richer output), and resolve stage improvements are in the server-side tables.
 5. **Not implemented**: multi-file workspace editing/test running (`code.project`) and vision-LLM screenshot analysis.
+
+## Supervised live checkpoint — 2026-11-28 (source versus sample output)
+
+- Runtime uses `/private/tmp/apex-test-account-review` on `fix/test-account-review`, with the Desktop project's existing configuration/browser service. Protected Desktop working-tree changes and Downloads backup were not overwritten. Integrate this branch only after reviewing overlaps with that work.
+- Observed failure: a random-program practice was answered with a constant copied from its illustrative output. Fixed explicit visible-reference extraction, source-requirement checks, and candidate priority before memory/model reuse. Correctness is never inferred from an identical random sample.
+- A second observed defect removed reference lines merely because the starter contained them. Preserve those reference lines before the actual editor area. A complete visible reference now routes differing template blanks through full solve → sandbox → editor read-back → run → platform verification.
+- Supported stochastic contracts: random(), randint(), uniform() numeric properties; the narrow, explicitly displayed random-condition/two-string-branch form. Required starter imports are preserved. Unsupported reference grammars remain unsupported; do not claim universal generalization or statistical proof from three samples.
+- Only verified, non-assessment completion stores the general programming principle and official Python provenance in knowledge memory. This is an enforced programming principle, not an executable UI skill or model retraining. Assessment answer memory restrictions remain active.
+- Executed checks: `go test ./internal/qureo ./internal/agent ./internal/tools` and race variants passed; real sandbox tests include Arabic/English references, changed random APIs, two branch alternatives, unsafe near-matches, fixed-output rejection, and verification-gated knowledge persistence.
+- Live evidence: the incorrect random source was repaired and accepted; the following two-blank random-branch practice was accepted; APEX reused its approved completion-dialog skill and opened chapter 12 lesson 5 (`lecture/511012050`). Entire course completion is NOT claimed.
+- Continue by inspecting `GET /api/v1/qureo/session` and observing the live page. Keep one APEX browser controller, inspect failures before retrying, do not reset progress, and never treat a `completed` session state alone as evidence that all course work is finished.

@@ -192,6 +192,9 @@ func CommentRequirement(ex PageExercise) string {
 // StatementGap lists statement requirements the candidate visibly fails. Only what the page states is checked, and
 // only shapes that can be read off the code: today, a text the statement asks to make a comment.
 func StatementGap(ex PageExercise, code string) []string {
+	if ref, ok := ShownProgram(ex); ok && !SameProgram(ref, code) {
+		return []string{"the task asks for the displayed reference program, not a literal sample output"}
+	}
 	want := CommentRequirement(ex)
 	if want == "" {
 		return nil

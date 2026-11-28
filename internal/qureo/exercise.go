@@ -128,9 +128,16 @@ func ParseExercise(page map[string]any, editor map[string]any, editorText, hint 
 		}
 	}
 	var lines []string
+	inEditor := false
 	for _, l := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(l)
-		if t == "" || starter[t] {
+		if exerciseStartRe.MatchString(t) {
+			inEditor = false
+		}
+		if languageLabel.MatchString(t) {
+			inEditor = true
+		}
+		if t == "" || (inEditor && starter[t]) {
 			continue
 		}
 		lines = append(lines, t)
