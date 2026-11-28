@@ -454,6 +454,10 @@ func (a *Agent) qureoAdvance(ctx context.Context, s *qureo.Session) bool {
 		return true
 	}
 
+	if a.qureoTryLearnedForward(ctx, s, pg) {
+		return true
+	}
+
 	// The link, not a label guess: the page states where it can go next and with which URL.
 	href, label := "", ""
 	if found, err := a.qureoCall(ctx, s, "browser.links", map[string]any{"pattern": forwardLinkPattern, "include_buttons": true, "limit": 60.0}); err == nil {
